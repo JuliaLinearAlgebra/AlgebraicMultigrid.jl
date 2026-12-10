@@ -95,7 +95,7 @@ function gs!(A, b, x, start, step, stop)
             d = z
             for j in nzrange(A, i)
                 row = nzindex(A, j)
-                val = nonzeros(A)[j]
+                val = rowvalue(A, j)
                 d = ifelse(i == row, val, d)
                 rsum += ifelse(i == row, zr, val * x[row, col])
             end
@@ -150,7 +150,7 @@ function smooth!(x, jacobi::FastJacobiSmoother, b)
 
                 for j in nzrange(A, i)
                     row = nzindex(A, j)
-                    val = nonzeros(A)[j]
+                    val = rowvalue(A, j)
 
                     diag = ifelse(row == i, val, diag)
                     rsum += ifelse(row == i, zr, val * temp[row])
@@ -238,7 +238,7 @@ function sor_step!(A, b, x, ω, start, step, stop)
             d = z
             for j in nzrange(A, i)
                 row = nzindex(A, j)
-                val = nonzeros(A)[j]
+                val = rowvalue(A, j)
                 d = ifelse(i == row, val, d)
                 rsum += ifelse(i == row, zr, val * x[row, col])
             end

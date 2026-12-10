@@ -97,6 +97,10 @@ nslices(A) = size(A, isrowmajor(A) ? 1 : 2)
 Base.@propagate_inbounds nzrow(A, s, k) = isrowmajor(A) ? s : nzindex(A, k)
 Base.@propagate_inbounds nzcol(A, s, k) = isrowmajor(A) ? nzindex(A, k) : s
 
+# Stored value `k` of a matrix whose compressed slices are swept as its rows. The columns
+# of a Hermitian column-major matrix are its conjugated rows.
+Base.@propagate_inbounds rowvalue(A, k) = isrowmajor(A) ? nonzeros(A)[k] : conj(nonzeros(A)[k])
+
 # Matrix in the format of `A` whose compressed slices are the rows of `A`, conjugated
 # unless the format is row-major. A Hermitian matrix is such a matrix itself.
 by_rows(A) = isrowmajor(A) ? A : adjoint(A)
