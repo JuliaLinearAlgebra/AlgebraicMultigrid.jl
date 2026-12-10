@@ -86,9 +86,9 @@ function direct_interpolation(At, T, splitting)
 end
 
 # calculates the number of nonzeros in each column of the interpolation matrix
-function rs_direct_interpolation_pass1(T, splitting)
+function rs_direct_interpolation_pass1(T::AbstractSparseMatrix{Tv,Ti}, splitting) where {Tv,Ti}
     n = size(T, 2)
-    Bp = ones(Int, n+1)
+    Bp = ones(Ti, n+1)
     nnzplus1 = 1
     for i = 1:n
         if splitting[i] == C_NODE
@@ -109,7 +109,7 @@ function rs_direct_interpolation_pass1(T, splitting)
 
 function rs_direct_interpolation_pass2(At::AbstractSparseMatrix{Tv,Ti},
                                                 T::AbstractSparseMatrix{Tv, Ti},
-                                                splitting::Vector{Ti},
+                                                splitting,
                                                 Bp::Vector{Ti}) where {Tv,Ti}
                                                 
     Bx = zeros(Tv, Bp[end] - 1)
@@ -178,7 +178,7 @@ function rs_direct_interpolation_pass2(At::AbstractSparseMatrix{Tv,Ti},
                 pos_coeff = beta / diag
             end
 
-            nnz = Bp[i]
+            nnz = Int(Bp[i])
             for j in nzrange(T, i)
                 row = nzindex(T, j)
                 sval = nonzeros(T)[j]
@@ -199,7 +199,7 @@ function rs_direct_interpolation_pass2(At::AbstractSparseMatrix{Tv,Ti},
     sum = zero(Ti)
     for i = 1:n
         m[i] = sum
-        sum += splitting[i]
+        sum += Ti(splitting[i])
     end
     Bj .= m[Bj] .+ 1
 

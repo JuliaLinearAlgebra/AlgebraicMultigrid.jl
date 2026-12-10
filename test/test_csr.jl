@@ -66,6 +66,13 @@ end
     @test AMG._solve(ml, Acsr * ones(8)) ≈ ones(8)
 end
 
+@testset "Int32 indices" begin
+    Acsr = csr(SparseMatrixCSC{Float64, Int32}(Asym))
+    ml = ruge_stuben(Acsr)
+    @test ml.final_A isa SparseMatrixCSR{1, Float64, Int32}
+    @test AMG._solve(ml, Asym * ones(n^2)) ≈ ones(n^2)
+end
+
 @testset "Solver interfaces" begin
     Acsr = csr(Asym)
     u = ones(n^2)
