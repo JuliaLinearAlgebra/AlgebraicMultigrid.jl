@@ -26,6 +26,7 @@ end
     for f in (
         (smoothed_aggregation, SmoothedAggregationAMG), 
         (ruge_stuben, RugeStubenAMG),
+        (root_node_amg, RootNodeAMG),
     )
         a = load("bug.jld2")["G"]
         ml = f[1](a)

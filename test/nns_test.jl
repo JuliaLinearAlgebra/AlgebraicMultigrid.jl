@@ -220,6 +220,8 @@ end
         x_wonns, residuals_wonns = solve(A, b, SmoothedAggregationAMG(), coarse_solver=AMG.Pinv, log=true, reltol=1e-10)
         @test !(A * x_wonns ≈ b) && first(residuals_wonns) > last(residuals_wonns)
 
+        x_nns, residuals_nns = solve(A, b, RootNodeAMG(), log=true, reltol=1e-10, B=B, dofs_per_node=2)
+        @test A * x_nns ≈ b
 
         #test QR factorization on linear elasticity
         aggregate = StandardAggregation()
@@ -253,6 +255,9 @@ end
 
         x_wonns, residuals_wonns = solve(A, b, SmoothedAggregationAMG(); coarse_solver=AMG.Pinv, log=true, reltol=1e-10, max_levels=2)
         @test !(A * x_wonns ≈ b)
+
+        x_nns, residuals_nns = solve(A, b, RootNodeAMG(); aggregate=StandardAggregation(), log=true, reltol=1e-10, B=B, dofs_per_node=3, max_levels=2)
+        @test A * x_nns ≈ b
 
         # test QR factorization on bending beam
         # Aggregation

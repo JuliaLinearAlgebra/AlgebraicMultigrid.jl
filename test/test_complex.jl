@@ -12,4 +12,5 @@
     @test usolrs ≈ u
 
     @test_throws ErrorException smoothed_aggregation(Ac)
+    @test_throws ErrorException root_node_amg(Ac)
 end

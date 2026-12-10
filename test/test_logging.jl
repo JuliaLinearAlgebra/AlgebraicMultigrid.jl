@@ -2,7 +2,7 @@
     A = poisson(100)
     b = ones(size(A, 1))
 
-    @testset "Hierarchy logging ($build)" for build in (ruge_stuben, smoothed_aggregation)
+    @testset "Hierarchy logging ($build)" for build in (ruge_stuben, smoothed_aggregation, root_node_amg)
         # Silent by default; the hierarchy is available as a debug message.
         @test_logs build(A)
         @test_logs (:debug, r"Multilevel Solver") match_mode=:any min_level=Base.CoreLogging.Debug build(A)
@@ -10,7 +10,7 @@
         @test_logs (:info, r"Multilevel Solver") build(A; verbose = true)
     end
 
-    @testset "Coarsening failure warning ($build)" for build in (ruge_stuben, smoothed_aggregation)
+    @testset "Coarsening failure warning ($build)" for build in (ruge_stuben, smoothed_aggregation, root_node_amg)
         # No strong connections, so the input matrix cannot be coarsened at all.
         A_diag = spdiagm(0 => 2.0 * ones(20))
         ml = @test_logs (:warn, r"Could not coarsen the input matrix") build(A_diag)

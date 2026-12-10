@@ -28,6 +28,7 @@ const MATRIXDEPOT_CASES = [
 const MATRIXDEPOT_SOLVERS = (
     ruge_stuben = ruge_stuben,
     smoothed_aggregation = smoothed_aggregation,
+    root_node_amg = root_node_amg,
 )
 
 @testset "MatrixDepot matrices" begin

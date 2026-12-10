@@ -31,7 +31,7 @@ export GaussSeidel, SymmetricSweep, ForwardSweep, BackwardSweep,
 include("coarse_solver.jl")
 
 include("multilevel.jl")
-export RugeStubenAMG, SmoothedAggregationAMG
+export RugeStubenAMG, SmoothedAggregationAMG, RootNodeAMG
 
 include("classical.jl")
 export ruge_stuben
@@ -42,10 +42,16 @@ export StandardAggregation
 include("aggregation.jl")
 export fit_candidates, smoothed_aggregation
 
+include("energy.jl")
+export EnergyProlongation, RowFilter
+
+include("rootnode.jl")
+export root_node_amg
+
 include("preconditioner.jl")
 export aspreconditioner
 
 include("precs.jl")
-export SmoothedAggregationPreconBuilder, RugeStubenPreconBuilder
+export SmoothedAggregationPreconBuilder, RugeStubenPreconBuilder, RootNodePreconBuilder
 
 end # module

@@ -9,6 +9,8 @@ using MatrixDepot
 using Random: seed!
 
 include("sa_tests.jl")
+include("root_node_tests.jl")
+include("test_energy_prolongation.jl")
 include("cycle_tests.jl")
 include("nns_test.jl")
 
@@ -236,6 +238,9 @@ diff = x - [0.775725, -0.571202, -0.290989, -0.157001, -0.106981, 0.622652,
 
         strategy = KrylovJL_CG(precs = SmoothedAggregationPreconBuilder())
         @test solve(prob, strategy, atol=1.0e-14) ≈ u0 rtol = 1.0e-8
+
+        strategy = KrylovJL_CG(precs = RootNodePreconBuilder())
+        @test solve(prob, strategy, atol=1.0e-14) ≈ u0 rtol = 1.0e-7
     end
 end
 
