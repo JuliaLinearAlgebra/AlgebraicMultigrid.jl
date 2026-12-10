@@ -11,7 +11,7 @@ function (j::JacobiProlongation)(A, T, S, B, degree = 1, weighting = LocalWeight
     D_inv_S = weight(weighting, A, j.ω)
     P = T
     for i = 1:degree
-        P = P - (D_inv_S * P)
+        P = sparse_difference(P, sparse_product(D_inv_S, P))
     end
     P
 end
@@ -31,9 +31,7 @@ function weight(::LocalWeighting, S, ω)
     D = zeros(eltype(S), size(S,1))
     for i = 1:size(S, 1)
         for j in nzrange(S, i)
-            row = S.rowval[j]
-            val = S.nzval[j]
-            D[row] += abs(val)
+            D[nzrow(S, i, j)] += abs(nonzeros(S)[j])
         end
     end
     for i = 1:size(D, 1)
@@ -50,8 +48,7 @@ function scale_rows!(ret, S, v)
     n = size(S, 1)
     for i = 1:n
         for j in nzrange(S, i)
-            row = S.rowval[j]
-            ret.nzval[j] *= v[row]
+            nonzeros(ret)[j] *= v[nzrow(S, i, j)]
         end
     end
     ret
@@ -63,7 +60,11 @@ function smoothed_aggregation(_A::Union{Symmetric, Hermitian}, args...; kwargs..
     return smoothed_aggregation(A, args...; symmetry, kwargs...)
 end
 
-function smoothed_aggregation(A::TA,
+function smoothed_aggregation(A::AbstractMatrix, args...; kwargs...)
+    return _smoothed_aggregation(setup_matrix(A), args...; kwargs...)
+end
+
+function _smoothed_aggregation(A::TA,
                         ::Type{Val{bs}}=Val{1};
                         B = nothing,
                         symmetry = default_symmetry(A),
@@ -78,15 +79,16 @@ function smoothed_aggregation(A::TA,
                         diagonal_dominance = false,
                         keep = false,
                         verbose = false,
-                        coarse_solver = _default_coarse_solver(A), kwargs...) where {T,V,bs,TA<:SparseMatrixCSC{T,V}}
+                        coarse_solver = _default_coarse_solver(A), kwargs...) where {bs,TA}
 
     @timeit_debug "prologue" begin
 
+    T = eltype(A)
     n = size(A, 1)
     B = isnothing(B) ? ones(T,n) : copy(B)
     @assert size(A, 1) == size(B, 1)
 
-    levels = Vector{Level{TA, TA, Adjoint{T, TA}}}()
+    levels = Vector{Level{TA, TA, transfer_adjoint_type(TA)}}()
     bsr_flag = false
     w = MultiLevelWorkspace(Val{bs}, eltype(A))
     residual!(w, size(A, 1))
@@ -106,7 +108,7 @@ function smoothed_aggregation(A::TA,
         residual!(w, size(A, 1))
     end
 
-    @timeit_debug "coarse solver setup" cs = coarse_solver(A)
+    @timeit_debug "coarse solver setup" cs = coarse_solver(coarse_solver_matrix(A))
     ml = MultiLevel(levels, A, cs,  presmoother, postsmoother, w)
     _log_hierarchy(ml, verbose)
     return ml
@@ -118,11 +120,7 @@ function extend_hierarchy_sa!(levels, strength, aggregate, smooth,
                             symmetry, bsr_flag)
 
     # Calculate strength of connection matrix
-    @timeit_debug "strength" if symmetry isa HermitianSymmetry
-        S, _T = strength(A, bsr_flag)
-    else
-        S, _T = strength(adjoint(A), bsr_flag)
-    end
+    @timeit_debug "strength" S, _T = strength(by_rows(A, symmetry), bsr_flag)
 
     # Aggregation operator
     @timeit_debug "aggregation" AggOp = aggregate(S)
@@ -141,7 +139,7 @@ function extend_hierarchy_sa!(levels, strength, aggregate, smooth,
         R = construct_R(symmetry, P)
     end
 
-    @timeit_debug "RAP" RAP = R * A * P
+    @timeit_debug "RAP" RAP = rap(R, A, P)
 
     @timeit_debug "smoother setup" begin
         pre = setup_smoother(presmoother, A, symmetry)
@@ -154,86 +152,79 @@ function extend_hierarchy_sa!(levels, strength, aggregate, smooth,
     # RAP is the coarse matrix and B is the coarse null space
     RAP, B, bsr_flag, false
 end
-construct_R(::HermitianSymmetry, P) = P'
-construct_R(::NoSymmetry, P) = P'
+construct_R(::HermitianSymmetry, P) = transfer_adjoint(P)
+construct_R(::NoSymmetry, P) = transfer_adjoint(P)
 
 function fit_candidates(AggOp, B::AbstractVector; tol=1e-10)
     A = adjoint(AggOp)
     n_fine, n_coarse = size(A)
-    n_col = n_coarse
+
+    # Squared norm of the candidate on each aggregate, turned into its scaling below
+    scales = zeros(promote_type(eltype(A), eltype(B)), n_coarse)
+    for s = 1:nslices(A)
+        for j in nzrange(A, s)
+            val = B[nzrow(A, s, j)]
+            scales[nzcol(A, s, j)] += val*val
+        end
+    end
 
     R = zeros(eltype(B), n_coarse)
-    Qx = copy(B)
-    # copy!(A.nzval, B)
-    for i = 1:n_col
-        for j in nzrange(A,i)
-            row = A.rowval[j]
-            A.nzval[j] = B[row]
-        end
-    end
-    for i = 1:n_col
-        norm_i = norm_col(A, Qx, i)
+    for i = 1:n_coarse
+        norm_i = sqrt(scales[i])
         threshold_i = tol * norm_i
         if norm_i > threshold_i
-            scale = 1 / norm_i
+            scales[i] = 1 / norm_i
             R[i] = norm_i
         else
-            scale = zero(norm_i)
+            scales[i] = zero(norm_i)
             R[i] = 0
-        end
-        for j in nzrange(A, i)
-            row = A.rowval[j]
-            A.nzval[j] *= scale
         end
     end
 
-    # SparseMatrixCSC(size(A)..., A.colptr, A.rowval, Qx), R
+    for s = 1:nslices(A)
+        for j in nzrange(A, s)
+            nonzeros(A)[j] = B[nzrow(A, s, j)]
+            nonzeros(A)[j] *= scales[nzcol(A, s, j)]
+        end
+    end
+
     A, R
 end
 
 function fit_candidates(AggOp, B::AbstractMatrix; tol=1e-10)
-    A = adjoint(AggOp)
+    A = by_rows(AggOp)
     n_fine, m = size(B)
-    n_fine2, n_agg = size(A)
+    n_agg, n_fine2 = size(AggOp)
     @assert n_fine2 == n_fine
     n_coarse = m * n_agg
     T = eltype(B)
-    Qs = spzeros(T, n_fine, n_coarse) # TODO use CSR here as the algorithm becomes easier
+    Qi, Qj, Qv = Int[], Int[], T[]
     R = zeros(T, n_coarse, m)
 
     for agg in 1:n_agg
-        rows = A.rowval[A.colptr[agg]:A.colptr[agg+1]-1]
+        rows = [nzindex(A, j) for j in nzrange(A, agg)]
         M = @view B[rows, :]     # size(rows) × m
 
         # TODO the code below can be optimized
         F = qr(M)
         r = min(length(rows), m)
         Qfull = Matrix(F.Q)
-        Qj = Qfull[:, 1:r]
+        Qagg = Qfull[:, 1:r]
         Rj = F.R
 
         offset = (agg - 1) * m
 
         for local_i in 1:length(rows), local_j in 1:r
-            val = Qj[local_i, local_j]
-            if abs(val) >= tol
-                Qs[rows[local_i], offset+local_j] = val
+            val = Qagg[local_i, local_j]
+            if abs(val) >= tol && !iszero(val)
+                push!(Qi, rows[local_i])
+                push!(Qj, offset+local_j)
+                push!(Qv, val)
             end
         end
 
         R[offset+1:offset+r, :] .= Rj[1:r, :]
     end
 
-    dropzeros!(Qs)
-    return Qs, R
-end
-
-function norm_col(A, Qx, i)
-    s = zero(eltype(A))
-    for j in nzrange(A, i)
-        val = Qx[A.rowval[j]]
-        # val = A.nzval[A.rowval[j]]
-        s += val*val
-    end
-    sqrt(s)
+    return sparse_like(A, Qi, Qj, Qv, n_fine, n_coarse), R
 end

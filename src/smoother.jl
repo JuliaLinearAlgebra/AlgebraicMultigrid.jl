@@ -45,7 +45,7 @@ necessary buffers and precomputes necessary information to efficiently apply the
 repeatedly.
 """
 function setup_smoother(config::Smoother, A, symmetry)
-    error("setup_smoother(config, matrix, symmetry) not dispatched for smoother type $(typeof(config)) and symmetry type $(typeof(symmetry))")
+    error("setup_smoother(config, matrix, symmetry) not dispatched for smoother type $(typeof(config)), matrix type $(typeof(A)) and symmetry type $(typeof(symmetry))")
 end
 
 # Default smoother scratch vector: at least Float64, so Float32 matrices are
@@ -59,13 +59,14 @@ function _scratch_for(tmp, x)
     return T === eltype(tmp) ? tmp : similar(tmp, T)
 end
 
-struct FastGSSmoother{S <: Sweep, Tv, Ti}
-    A::SparseMatrixCSC{Tv, Ti}
+# Sweeps over the stored entries `nzrange(A, i)` as row `i` of `A`.
+struct FastGSSmoother{S <: Sweep, TA}
+    A::TA
     sweep::S
     iter::Int
 end
 
-function setup_smoother(config::GaussSeidel, A, symmetry::HermitianSymmetry)
+function setup_smoother(config::GaussSeidel, A::SparseMatrixCSC, symmetry::HermitianSymmetry)
     return FastGSSmoother(A, config.sweep, config.iter)
 end
 
@@ -81,7 +82,7 @@ function smooth!(x, s::FastGSSmoother{S}, b) where {S}
     end
 end
 
-function gs!(A::SparseMatrixCSC, b, x, start, step, stop)
+function gs!(A, b, x, start, step, stop)
     n = size(A, 1)
     z = zero(eltype(A))
     # Accumulate in the promoted type so `rsum` stays type-stable when `x` is wider
@@ -93,8 +94,8 @@ function gs!(A::SparseMatrixCSC, b, x, start, step, stop)
             rsum = zr
             d = z
             for j in nzrange(A, i)
-                row = A.rowval[j]
-                val = A.nzval[j]
+                row = nzindex(A, j)
+                val = nonzeros(A)[j]
                 d = ifelse(i == row, val, d)
                 rsum += ifelse(i == row, zr, val * x[row, col])
             end
@@ -112,8 +113,9 @@ Jacobi(ω; iter=1) = Jacobi(ω, nothing, iter)
 Jacobi(ω, x::TX; iter=1) where {T, TX<:AbstractArray{T}} = Jacobi{T,TX}(ω, similar(x), iter)
 Jacobi(x::TX, ω=0.5; iter=1) where {T, TX<:AbstractArray{T}} = Jacobi{T,TX}(ω, similar(x), iter)
 
-struct FastJacobiSmoother{Tv, Ti, TX, numT}
-    A::SparseMatrixCSC{Tv, Ti}
+# Sweeps over the stored entries `nzrange(A, i)` as row `i` of `A`.
+struct FastJacobiSmoother{TA, TX, numT}
+    A::TA
     iter::Int
     temp::TX
     ω::numT
@@ -123,7 +125,7 @@ end
 _jacobi_temp(config, A) =
     config.temp !== nothing && length(config.temp) == size(A, 1) ? config.temp : _default_scratch(A)
 
-function setup_smoother(config::Jacobi, A, symmetry::HermitianSymmetry)
+function setup_smoother(config::Jacobi, A::SparseMatrixCSC, symmetry::HermitianSymmetry)
     temp = _jacobi_temp(config, A)
     return FastJacobiSmoother(A, config.iter, temp, config.ω)
 end
@@ -147,8 +149,8 @@ function smooth!(x, jacobi::FastJacobiSmoother, b)
                 diag = z
 
                 for j in nzrange(A, i)
-                    row = A.rowval[j]
-                    val = A.nzval[j]
+                    row = nzindex(A, j)
+                    val = nonzeros(A)[j]
 
                     diag = ifelse(row == i, val, diag)
                     rsum += ifelse(row == i, zr, val * temp[row])
@@ -170,7 +172,7 @@ struct JacobiSmoother{Tv, Ti, TX, TX2, numT}
     ω::numT
 end
 
-function setup_smoother(config::Jacobi, A, symmetry::NoSymmetry)
+function setup_smoother(config::Jacobi, A::SparseMatrixCSC, symmetry::NoSymmetry)
     temp = _jacobi_temp(config, A)
     return JacobiSmoother(A, config.iter, temp, collect(diag(A)), config.ω)
 end
@@ -202,14 +204,15 @@ end
 SOR(ω; iter = 1) = SOR(ω, SymmetricSweep(), iter)
 SOR(ω, s::Sweep) = SOR(ω, s, 1)
 
-struct FastSORSmoother{S <: Sweep, Tv, Ti, numT}
-    A::SparseMatrixCSC{Tv, Ti}
+# Sweeps over the stored entries `nzrange(A, i)` as row `i` of `A`.
+struct FastSORSmoother{S <: Sweep, TA, numT}
+    A::TA
     sweep::S
     iter::Int
     ω::numT
 end
 
-function setup_smoother(config::SOR, A, symmetry::HermitianSymmetry)
+function setup_smoother(config::SOR, A::SparseMatrixCSC, symmetry::HermitianSymmetry)
     return FastSORSmoother(A, config.sweep, config.iter, config.ω)
 end
 
@@ -234,8 +237,8 @@ function sor_step!(A, b, x, ω, start, step, stop)
             rsum = zr
             d = z
             for j in nzrange(A, i)
-                row = A.rowval[j]
-                val = A.nzval[j]
+                row = nzindex(A, j)
+                val = nonzeros(A)[j]
                 d = ifelse(i == row, val, d)
                 rsum += ifelse(i == row, zr, val * x[row, col])
             end
@@ -437,7 +440,7 @@ struct ForwardGaussSeidelSmoother{Tv, Ti}
     iter::Int
 end
 
-function setup_smoother(config::GaussSeidel{<:ForwardSweep}, A, symmetry::NoSymmetry)
+function setup_smoother(config::GaussSeidel{<:ForwardSweep}, A::SparseMatrixCSC, symmetry::NoSymmetry)
     D = DiagonalIndices(A)
     ForwardGaussSeidelSmoother(StrictlyUpperTriangular(A, D), FastLowerTriangular(A, D), config.iter)
 end
@@ -458,7 +461,7 @@ struct BackwardGaussSeidelSmoother{Tv, Ti}
     iter::Int
 end
 
-function setup_smoother(config::GaussSeidel{<:BackwardSweep}, A, symmetry::NoSymmetry)
+function setup_smoother(config::GaussSeidel{<:BackwardSweep}, A::SparseMatrixCSC, symmetry::NoSymmetry)
     D = DiagonalIndices(A)
     BackwardGaussSeidelSmoother(FastUpperTriangular(A, D), StrictlyLowerTriangular(A, D), config.iter)
 end
@@ -481,7 +484,7 @@ struct SymmetricGaussSeidelSmoother{Tv, Ti}
     iter::Int
 end
 
-function setup_smoother(config::GaussSeidel{<:SymmetricSweep}, A, symmetry::NoSymmetry)
+function setup_smoother(config::GaussSeidel{<:SymmetricSweep}, A::SparseMatrixCSC, symmetry::NoSymmetry)
     D = DiagonalIndices(A)
     return SymmetricGaussSeidelSmoother(
         StrictlyLowerTriangular(A, D),
@@ -519,7 +522,7 @@ struct ForwardSORSmoother{Tv, Ti, vecT, numT}
     ω::numT
 end
 
-function setup_smoother(config::SOR{<:ForwardSweep}, A, symmetry::NoSymmetry)
+function setup_smoother(config::SOR{<:ForwardSweep}, A::SparseMatrixCSC, symmetry::NoSymmetry)
     D = DiagonalIndices(A)
     return ForwardSORSmoother(StrictlyUpperTriangular(A, D), FastLowerTriangular(A, D), _default_scratch(A), config.iter, config.ω)
 end
@@ -547,7 +550,7 @@ struct BackwardSORSmoother{Tv, Ti, vecT, numT}
     ω::numT
 end
 
-function setup_smoother(config::SOR{<:BackwardSweep}, A, symmetry::NoSymmetry)
+function setup_smoother(config::SOR{<:BackwardSweep}, A::SparseMatrixCSC, symmetry::NoSymmetry)
     D = DiagonalIndices(A)
     return BackwardSORSmoother(FastUpperTriangular(A, D), StrictlyLowerTriangular(A, D), _default_scratch(A), config.iter, config.ω)
 end
@@ -577,7 +580,7 @@ struct SymmetricSORSmoother{Tv, Ti, vecT, numT}
     ω::numT
 end
 
-function setup_smoother(config::SOR{<:SymmetricSweep}, A, symmetry::NoSymmetry)
+function setup_smoother(config::SOR{<:SymmetricSweep}, A::SparseMatrixCSC, symmetry::NoSymmetry)
     D = DiagonalIndices(A)
     return SymmetricSORSmoother(
         StrictlyLowerTriangular(A, D),
