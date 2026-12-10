@@ -1,42 +1,46 @@
+function ruge_stuben(_A::Union{Symmetric, Hermitian}, args...; kwargs...)
+    A, symmetry = get_symmetry_and_data(_A)
+    return ruge_stuben(A, args...; symmetry, kwargs...)
+end
 
-function ruge_stuben(_A::Union{TA, Symmetric{Ti, TA}, Hermitian{Ti, TA}}, 
+function ruge_stuben(A::TA,
                 ::Type{Val{bs}}=Val{1};
                 strength = Classical(0.25),
+                symmetry = default_symmetry(A),
                 CF = RS(),
                 presmoother = GaussSeidel(),
                 postsmoother = GaussSeidel(),
                 max_levels = 10,
                 max_coarse = 10,
-                coarse_solver = Pinv, kwargs...) where {Ti,Tv,bs,TA<:SparseMatrixCSC{Ti,Tv}}
+                verbose = false,
+                coarse_solver = _default_coarse_solver(A), kwargs...) where {Ti,Tv,bs,TA<:SparseMatrixCSC{Ti,Tv}}
 
     # fails if near null space `B` is provided
     haskey(kwargs, :B) && kwargs[:B] !== nothing && error("near null space `B` is only supported for smoothed aggregation AMG, not Ruge-Stüben AMG.")
 
-    if _A isa Symmetric && Ti <: Real || _A isa Hermitian
-        A = _A.data
-        symmetric = true
-        levels = Vector{Level{TA, Adjoint{Ti, TA}, TA}}()
-    else
-        symmetric = false
-        A = _A
-        levels = Vector{Level{TA, Adjoint{Ti, TA}, TA}}()
-    end
+    levels = Vector{Level{TA, Adjoint{Ti, TA}, TA}}()
     w = MultiLevelWorkspace(Val{bs}, eltype(A))
     residual!(w, size(A, 1))
 
     while length(levels) + 1 < max_levels && size(A, 1) > max_coarse
-        @timeit_debug "extend_hierarchy!" A = extend_hierarchy_rs!(levels, strength, CF, A, symmetric)
+        @timeit_debug "extend_hierarchy!" A, stop_coarsening = extend_hierarchy_rs!(levels, strength, CF, A, presmoother, postsmoother, symmetry)
+        if stop_coarsening
+            _log_coarsening_stalled(A, max_coarse, length(levels) + 1)
+            break
+        end
         coarse_x!(w, size(A, 1))
         coarse_b!(w, size(A, 1))
         residual!(w, size(A, 1))
     end
 
     @timeit_debug "coarse solver setup" cs = coarse_solver(A)
-    return MultiLevel(levels, A, cs, presmoother, postsmoother, w)
+    ml = MultiLevel(levels, A, cs, presmoother, postsmoother, w)
+    _log_hierarchy(ml, verbose)
+    return ml
 end
 
-function extend_hierarchy_rs!(levels, strength, CF, A::SparseMatrixCSC{Ti,Tv}, symmetric) where {Ti,Tv}
-    if symmetric
+function extend_hierarchy_rs!(levels, strength, CF, A::SparseMatrixCSC{Ti,Tv}, presmoother, postsmoother, symmetry) where {Ti,Tv}
+    if symmetry isa HermitianSymmetry
         At = A
     else
         At = adjoint(A)
@@ -44,9 +48,16 @@ function extend_hierarchy_rs!(levels, strength, CF, A::SparseMatrixCSC{Ti,Tv}, s
     @timeit_debug "strength" S, T = strength(At)
     @timeit_debug "splitting" splitting = CF(S)
     @timeit_debug "interpolation" P, R = direct_interpolation(At, T, splitting)
+    size(P, 2) == 0 && return A, true
     @timeit_debug "RAP" RAP = R * A * P
-    push!(levels, Level(A, P, R))
-    return RAP
+
+    @timeit_debug "smoother setup" begin
+        pre = setup_smoother(presmoother, A, symmetry)
+        post = setup_smoother(postsmoother, A, symmetry)
+        push!(levels, Level(A, P, R, pre, post))
+    end
+
+    return RAP, false
 end
 
 function direct_interpolation(At, T, splitting)

@@ -1,3 +1,7 @@
+using AlgebraicMultigrid, Test, JLD2
+import AlgebraicMultigrid as AMG
+using SparseArrays
+
 ## Test `B` as an argument for `SmoothedAggregationAMG`
 @testset "Different `B` as an argument for `SmoothedAggregationAMG` " begin
     A = poisson(100); 
@@ -67,6 +71,24 @@ end
     push!(cases, (
         sparse([1, 2, 3, 4], [1, 1, 2, 2], ones(4), 4, 2),
         1e-20 .* hcat(ones(4), collect(0:3))
+    ))
+
+    # 4. Isolated intermediate node: node 3 has no aggregate assignment.
+    # AggOp is (n_fine × n_agg): rows = fine nodes, cols = aggregates.
+    # The masking loop below zeros fine[3,:] before fit_candidates is called.
+    push!(cases, (
+        sparse([1, 2, 4, 5], [1, 1, 2, 2], ones(4), 5, 2),
+        hcat(ones(5), Float64[1, 2, 3, 4, 5])
+    ))
+    # Same with 3 near-null vectors so length(rows) < m for singleton aggregates
+    push!(cases, (
+        sparse([1, 2, 4, 5], [1, 1, 2, 2], ones(4), 5, 2),
+        hcat(ones(5), Float64[1,2,3,4,5], Float64[5,4,3,2,1])
+    ))
+    # Isolated nodes at both ends: nodes 1 and 7 isolated, 2 aggregates
+    push!(cases, (
+        sparse([2, 3, 4, 5, 6], [1, 1, 2, 2, 2], ones(5), 7, 2),
+        hcat(ones(7), Float64[1,2,3,4,5,6,7])
     ))
 
     # Run tests
@@ -192,55 +214,49 @@ end
     @testset "Linear elasticity 2D" begin
         # load linear elasticity test data
         @load "lin_elastic_2d.jld2" A b B
-        A = SparseMatrixCSC(A.m, A.n, A.colptr, A.rowval, A.nzval)
 
-        x_wonns, residuals_wonns = solve(A, b, SmoothedAggregationAMG(), log=true, reltol=1e-10)
-        println("SA without NNS: final residual at iteration ", length(residuals_wonns), ": ", residuals_wonns[end])
-        @test !(A * x_wonns ≈ b)
-
-        x_nns, residuals_nns = solve(A, b, SmoothedAggregationAMG(), log=true, reltol=1e-10;B=B)
-        println("SA with NNS: final residual at iteration ", length(residuals_nns), ": ", residuals_nns[end])
+        x_nns, residuals_nns = solve(A, b, SmoothedAggregationAMG(), log=true, reltol=1e-10,B=B)
         @test A * x_nns ≈ b
+        x_wonns, residuals_wonns = solve(A, b, SmoothedAggregationAMG(), coarse_solver=AMG.Pinv, log=true, reltol=1e-10)
+        @test !(A * x_wonns ≈ b) && first(residuals_wonns) > last(residuals_wonns)
 
         x_nns, residuals_nns = solve(A, b, RootNodeAMG(), log=true, reltol=1e-10, B=B)
-        println("Root-Node with NNS: final residual at iteration ", length(residuals_nns), ": ", residuals_nns[end])
         @test A * x_nns ≈ b
 
         #test QR factorization on linear elasticity
         aggregate = StandardAggregation()
         AggOp = aggregate(A)
         Q, R = fit_candidates(AggOp, B)
+
         # fit exactly and via projection
         @test B ≈ Q * R
         @test B ≈ Q * (Q' * B)
-
-        # Check convergence
-
     end
 
     @testset "fit_candidates on cantilever frame beam" begin
-        # Beam parameters
-        P = -1000.0    # Applied force at the end of the beam
-        n_elem = 10
-        E = 210e9      # Young's modulus
-        A = 1e-4       # Cross-section area (for axial)
-        I = 1e-6       # Moment of inertia (for bending)
-        L = 1.0        # Total length
-        A, b, B = cantilever_beam(P, E, A, I, L, n_elem)
+        A, b, B = begin
+            # Beam parameters
+            P = -1000.0    # Applied force at the end of the beam
+            n_elem = 10
+            E = 210e9      # Young's modulus
+            A = 1e-4       # Cross-section area (for axial)
+            I = 1e-6       # Moment of inertia (for bending)
+            L = 1.0        # Total length
+            cantilever_beam(P, E, A, I, L, n_elem)
+        end
         # test solution
         # Analaytical solution for cantilever beam
         u = A \ b
         @test u[end-1] ≈ (P * L^3) / (3 * E * I) # vertical disp. at the end of the beam
 
+        # FIXME revisit after https://github.com/JuliaLinearAlgebra/AlgebraicMultigrid.jl/pull/129
+        x_nns, residuals_nns = solve(A, b, SmoothedAggregationAMG(); coarse_solver=AMG.Pinv, log=true, reltol=1e-10, B=B, max_levels=2)
+        @test A * x_nns ≈ b
 
-        x_nns, residuals_nns = solve(A, b, SmoothedAggregationAMG(), log=true, reltol=1e-10,B=B)
-        x_wonns, residuals_wonns = solve(A, b, SmoothedAggregationAMG(), log=true, reltol=1e-10)
-
-        println("No NNS: final residual at iteration ", length(residuals_wonns), ": ", residuals_wonns[end])
-        println("With NNS: final residual at iteration ", length(residuals_nns), ": ", residuals_nns[end])
+        x_wonns, residuals_wonns = solve(A, b, SmoothedAggregationAMG(); coarse_solver=AMG.Pinv, log=true, reltol=1e-10, max_levels=2)
+        @test !(A * x_wonns ≈ b)
 
         x_nns, residuals_nns = solve(A, b, RootNodeAMG(); aggregate=StandardAggregation(), log=true, reltol=1e-10, B=B, max_levels=2)
-        println("Root-Node with NNS: final residual at iteration ", length(residuals_nns), ": ", residuals_nns[end])
         @test A * x_nns ≈ b
 
         # test QR factorization on bending beam
@@ -252,7 +268,5 @@ end
         @test B ≈ Q * (Q' * B)
 
         # Check convergence
-        @test !(A * x_wonns ≈ b)
-        @test A * x_nns ≈ b
     end
 end

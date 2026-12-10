@@ -2,14 +2,21 @@ struct Level{TA, TP, TR}
     A::TA
     P::TP
     R::TR
+    # Making these concrete triggers https://github.com/JuliaLang/julia/issues/61839
+    presmoother #::TPre
+    postsmoother #::TPost
+end
+
+function Base.show(io::IO, l::Level)
+    print(io, "Level with R $(size(l.R)) | A $(size(l.A)) | P $(size(l.P))")
 end
 
 struct MultiLevel{S, Pre, Post, TA, TP, TR, TW}
     levels::Vector{Level{TA, TP, TR}}
     final_A::TA
     coarse_solver::S
-    presmoother::Pre
-    postsmoother::Post
+    presmoother::Pre   # Deprecated. Use the level's smoother.
+    postsmoother::Post # Deprecated. Use the level's smoother.
     workspace::TW
 end
 
@@ -50,59 +57,6 @@ function coarse_b!(m::MultiLevelWorkspace{TX, bs}, n) where {TX, bs}
         push!(m.coarse_bs, TX(undef, n, bs))
     end
 end
-
-abstract type CoarseSolver end
-
-"""
-    Pinv{T} <: CoarseSolver
-
-Moore-Penrose pseudo inverse coarse solver. Calls `pinv`
-"""
-struct Pinv{T} <: CoarseSolver
-    pinvA::Matrix{T}
-    Pinv{T}(A) where T = new{T}(pinv(Matrix(A)))
-end
-Pinv(A) = Pinv{eltype(A)}(A)
-Base.show(io::IO, p::Pinv) = print(io, "Pinv")
-
-(p::Pinv)(x, b) = mul!(x, p.pinvA, b)
-
-# This one is used internally.
-"""
-    LinearSolveWrapperInternal <: CoarseSolver
-
-Helper to allow the usage of LinearSolve.jl solvers for the coarse-level solve. Constructed via `LinearSolveWrapper`.
-"""
-struct LinearSolveWrapperInternal{LC <: LinearSolve.LinearCache} <: CoarseSolver
-    linsolve::LC
-    function LinearSolveWrapperInternal(A, alg::LinearSolve.SciMLLinearSolveAlgorithm)
-        rhs_tmp = zeros(eltype(A), size(A,1))
-        u_tmp   = zeros(eltype(A), size(A,2))
-        linprob = LinearProblem(A, rhs_tmp; u0 = u_tmp, alias_A = false, alias_b = false)
-        linsolve = init(linprob, alg)
-        new{typeof(linsolve)}(linsolve)
-    end
-end
-
-function (p::LinearSolveWrapperInternal{LC})(x, b) where {LC <: LinearSolve.LinearCache}
-    for i ∈ 1:size(b, 2)
-        # Update right hand side
-        p.linsolve.b = b[:, i]
-        # Solve for x and update
-        x[:, i] = solve!(p.linsolve).u
-    end
-end
-
-# This one simplifies passing of LinearSolve.jl algorithms into AlgebraicMultigrid.jl as coarse solvers.
-"""
-    LinearSolveWrapper <: CoarseSolver
-
-Helper to allow the usage of LinearSolve.jl solvers for the coarse-level solve.
-"""
-struct LinearSolveWrapper <: CoarseSolver
-    alg::LinearSolve.SciMLLinearSolveAlgorithm
-end
-(p::LinearSolveWrapper)(A::AbstractMatrix) = LinearSolveWrapperInternal(A, p.alg)
 
 Base.length(ml::MultiLevel) = length(ml.levels) + 1
 
@@ -159,6 +113,34 @@ function grid_complexity(ml::MultiLevel)
     end
 end
 
+# A coarsening step produced no coarse unknowns. At level 1 there is no hierarchy
+# at all (warn once); deeper, it only leaves a larger coarsest level (debug).
+function _log_coarsening_stalled(A, max_coarse, level)
+    if level == 1
+        @warn "Could not coarsen the input matrix; the coarse solver will be applied to the full matrix. This usually means no strong connections were found; consider lowering the strength-of-connection threshold." unknowns = size(A, 1) max_coarse maxlog = 1
+    else
+        @debug "Coarsening stalled before reaching max_coarse; the coarse solver will be applied to this level directly." level unknowns = size(A, 1) max_coarse
+    end
+end
+
+# Debug messages are shown with `ENV["JULIA_DEBUG"] = "AlgebraicMultigrid"`.
+function _log_hierarchy(ml::MultiLevel, verbose::Bool)
+    if verbose
+        @info string(ml)
+    else
+        @debug string(ml)
+    end
+end
+
+_print_residual(itr, normres) =
+    @printf "Norm of residual at iteration %6d is %.4e\n" itr normres
+
+function _residual_norm!(res, A, x, b)
+    mul!(res, A, x)
+    residual!(res, b)
+    return norm(res)
+end
+
 abstract type Cycle end
 struct V <: Cycle
 end
@@ -185,7 +167,7 @@ Keyword Arguments
 * reltol::Float64 - relative tolerance criteria for convergence, the absolute tolerance will be `reltol * norm(b)`
 * abstol::Float64 - absolute tolerance criteria for convergence
 * maxiter::Int64 - maximum number of iterations to execute
-* verbose::Bool - display residual at each iteration
+* verbose::Bool - print the residual norm of the initial guess (iteration 0) and after each iteration
 * log::Bool - return vector of residuals along with solution
 * B::AbstractArray - the **near null space** in SA-AMG, which represents the low energy that cannot be attenuated by relaxtion, and thus needs to be perserved across the coarse grid. 
 
@@ -201,7 +183,8 @@ function _solve(ml::MultiLevel, b::AbstractArray, args...; kwargs...)
     x = zeros(V, size(b))
     return _solve!(x, ml, b, args...; kwargs...)
 end
-function _solve!(x, ml::MultiLevel, b::AbstractArray{T},
+# With `log` constant, aggressive constprop infers `x` or `(x, residuals)`, not a Union.
+Base.@constprop :aggressive function _solve!(x, ml::MultiLevel, b::AbstractArray{T},
                                     cycle::Cycle = V();
                                     maxiter::Int = 100,
                                     abstol::Real = zero(real(eltype(b))),
@@ -217,9 +200,11 @@ function _solve!(x, ml::MultiLevel, b::AbstractArray{T},
     if normb != 0
         abstol = max(reltol * normb, abstol)
     end
-    log && push!(residuals, normb)
 
     res = ml.workspace.res_vecs[1]
+    calculate_residual && (normres = _residual_norm!(res, A, x, b))
+    log && push!(residuals, normres)
+    verbose && calculate_residual && _print_residual(0, normres)
     itr = lvl = 1
     while itr <= maxiter && (!calculate_residual || normres > abstol)
         if length(ml) == 1
@@ -228,19 +213,29 @@ function _solve!(x, ml::MultiLevel, b::AbstractArray{T},
             __solve!(x, ml, cycle, b, lvl)
         end
         if calculate_residual
-            if verbose
-                @printf "Norm of residual at iteration %6d is %.4e\n" itr normres
-            end
-            mul!(res, A, x)
-            reshape(res, size(b)) .= b .- reshape(res, size(b))
-            normres = norm(res)
+            normres = _residual_norm!(res, A, x, b)
             log && push!(residuals, normres)
+            verbose && _print_residual(itr, normres)
         end
         itr += 1
     end
 
     # @show residuals
     log ? (x, residuals) : x
+end
+
+# res .= b .- res, with `res` (a workspace vector) shaped like `b`. The
+# reshape is bound once: written as `reshape(res, size(b)) .= b .-
+# reshape(res, size(b))`, the two wrappers are distinct objects over the same
+# memory, so broadcast copies the source to unalias it, allocating a vector
+# of the level's size on every level of every cycle. When both are vectors
+# no reshape is needed at all, and skipping it saves the wrapper `reshape`
+# allocates on every level of every cycle.
+residual!(res::AbstractVector, b::AbstractVector) = (res .= b .- res; res)
+function residual!(res, b)
+    r = reshape(res, size(b))
+    r .= b .- r
+    return res
 end
 
 function __solve_next!(x, ml, cycle::V, b, lvl)
@@ -259,11 +254,11 @@ end
 
 function __solve!(x, ml, cycle::Cycle, b, lvl)
     A = ml.levels[lvl].A
-    @timeit_debug "Presmoother" ml.presmoother(A, x, b)
+    @timeit_debug "Presmoother" smooth!(x, ml.levels[lvl].presmoother, b)
 
     res = ml.workspace.res_vecs[lvl]
     @timeit_debug "Residual eval" mul!(res, A, x)
-    reshape(res, size(b)) .= b .- reshape(res, size(b))
+    residual!(res, b)
 
     coarse_b = ml.workspace.coarse_bs[lvl]
     @timeit_debug "Restriction" mul!(coarse_b, ml.levels[lvl].R, res)
@@ -279,16 +274,17 @@ function __solve!(x, ml, cycle::Cycle, b, lvl)
     @timeit_debug "Prolongation" mul!(res, ml.levels[lvl].P, coarse_x)
     x .+= res
 
-    @timeit_debug "Postsmoother" ml.postsmoother(A, x, b)
+    @timeit_debug "Postsmoother" smooth!(x, ml.levels[lvl].postsmoother, b)
 
     x
 end
 
 ### CommonSolve.jl spec
-struct AMGSolver{T}
-    ml::MultiLevel
+struct AMGSolver{T, ML <: MultiLevel}
+    ml::ML
     b::Vector{T}
 end
+AMGSolver{T}(ml::ML, b) where {T, ML <: MultiLevel} = AMGSolver{T, ML}(ml, b)
 
 abstract type AMGAlg end
 
