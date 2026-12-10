@@ -9,9 +9,23 @@ Note that isolated nodes are not aggregated.
 struct StandardAggregation
 end
 
-function (::StandardAggregation)(S::SparseMatrixCSC{T,R}) where {T,R}
+(aggregate::StandardAggregation)(S) = first(aggregate_with_roots(aggregate, S))
+
+function amalgamate(S::SparseMatrixCSC, m)
+    i, j, v = findnz(S)
+    node(dof) = oftype(dof, (dof - 1) ÷ m + 1)
+    sparse(node.(i), node.(j), v, size(S, 1) ÷ m, size(S, 2) ÷ m, max)
+end
+
+"""
+    aggregate_with_roots(aggregate, S)
+
+Return the aggregation operator of `S` and the root node of each aggregate.
+"""
+function aggregate_with_roots(::StandardAggregation, S::SparseMatrixCSC{T,R}) where {T,R}
     n = size(S, 1)
     x = zeros(R, n)
+    roots = R[]
 
     next_aggregate = 1
 
@@ -39,6 +53,7 @@ function (::StandardAggregation)(S::SparseMatrixCSC{T,R}) where {T,R}
             x[i] = -n
         elseif !has_agg_neighbors
             x[i] = next_aggregate
+            push!(roots, i)
             for j in nzrange(S, i)
                 row = S.rowval[j]
                 if row != i
@@ -100,6 +115,7 @@ function (::StandardAggregation)(S::SparseMatrixCSC{T,R}) where {T,R}
         unagg[i] || continue
 
         x[i] = next_aggregate
+        push!(roots, i)
 
         for j in nzrange(S, i)
             row = S.rowval[j]
@@ -130,5 +146,5 @@ function (::StandardAggregation)(S::SparseMatrixCSC{T,R}) where {T,R}
         AggOp = SparseMatrixCSC(N, M, Tp, x, Tx)
     end
 
-    AggOp
+    AggOp, roots
 end

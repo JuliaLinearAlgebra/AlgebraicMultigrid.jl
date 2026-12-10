@@ -1,208 +1,93 @@
-"""
-    EnergyProlongation
+function (ep::EnergyProlongation)(A, S, AggOp, roots, B, m)
+    rootdofs = [(r - 1) * m + c for r in roots for c in 1:m]
+    isroot = falses(size(A, 1))
+    isroot[rootdofs] .= true
+    Bc = B[rootdofs, :]
 
-Energy-minimizing prolongation smoother for Root-Node AMG.
-Uses Jacobi-like smoothing (similar to SA's JacobiProlongation) applied
-only to F-point rows, while C-point (root node) rows are held fixed.
-The sparsity pattern is implicitly expanded through the smoothing iterations.
-"""
-struct EnergyProlongation
-    maxiter::Int
-    omega::Float64
-end
-EnergyProlongation() = EnergyProlongation(4, 4.0/3.0)
-
-function (ep::EnergyProlongation)(A, T, S, B, splitting, c_map)
-    energy_prolongation_smoother(A, T, S, splitting;
-                                 maxiter=ep.maxiter, omega=ep.omega)
+    Nt = sparsity_pattern(S, AggOp, roots, m, ep.degree, ep.prefilter)
+    Pt = tentative_prolongator(Nt, AggOp, B, Bc, isroot, m, eltype(A))
+    return smooth_prolongator(ep, Pt, A, B, Bc, isroot), Bc
 end
 
-"""
-    energy_prolongation_smoother(A, T, S, splitting; maxiter=4, omega=4/3)
-
-Smooth the tentative prolongator `T` by minimizing energy.
-Applies Jacobi-like smoothing iterations (P = P - ω D⁻¹_S P) to F-point rows
-only, while preserving C-point rows from the tentative prolongator.
-The sparsity pattern naturally expands through the smoothing.
-"""
-function energy_prolongation_smoother(A::SparseMatrixCSC{Tv,Ti},
-                                      T::SparseMatrixCSC{Tv,Ti},
-                                      S::SparseMatrixCSC,
-                                      splitting;
-                                      maxiter::Int=4, omega::Real=4.0/3.0) where {Tv,Ti}
-    n = size(A, 1)
-    D_inv_S = weight(LocalWeighting(), A, omega)
-
-    P = T
-    for iter = 1:maxiter
-        # Compute the Jacobi update: delta = D_inv_S * P
-        delta = D_inv_S * P
-
-        # Apply update P = P - delta, but only for F-point rows
-        P_new = P - delta
-
-        # Restore C-point rows to their original values from T
-        _restore_c_rows!(P_new, T, splitting)
-
-        P = P_new
+function root_node_pattern!(Nt, roots, m)
+    for (aggregate, root) in enumerate(roots), c in 1:m
+        for idx in nzrange(Nt, (root - 1) * m + c)
+            Nt.nzval[idx] = Nt.rowval[idx] == (aggregate - 1) * m + c
+        end
     end
-
-    return P
+    dropzeros!(Nt)
 end
 
-"""
-Restore C-point rows of `P` to their values from `T`.
-"""
-function _restore_c_rows!(P::SparseMatrixCSC{Tv,Ti}, T::SparseMatrixCSC{Tv,Ti},
-                           splitting) where {Tv,Ti}
-    # Zero out all C-point rows in P
-    for col = 1:size(P, 2)
-        for idx in nzrange(P, col)
-            row = P.rowval[idx]
-            if splitting[row] == C_NODE
-                P.nzval[idx] = zero(Tv)
+# Transposed sparsity pattern `S^degree * AggOp'` with identity rows at the root nodes.
+function sparsity_pattern(S, AggOp, roots, m, degree, prefilter)
+    St = normalize_strength(S)
+    Nt = copy(AggOp)
+    for _ in 1:degree
+        Nt = Nt * St
+    end
+    root_node_pattern!(Nt, roots, 1)
+    isnothing(prefilter) || filter_rows!(Nt, prefilter)
+    m == 1 && return Nt
+    root_node_pattern!(kron(Nt, ones(m, m)), roots, m)
+end
+
+# Transposed prolongator on the pattern `Nt` which interpolates the first `m` candidates
+# over each aggregate and is the identity at the root nodes.
+function tentative_prolongator(Nt, AggOp, B, Bc, isroot, m, ::Type{Tv}) where {Tv}
+    Pt = SparseMatrixCSC(size(Nt)..., Nt.colptr, Nt.rowval, zeros(Tv, nnz(Nt)))
+    candidates = 1:min(m, size(B, 2))
+    X = [pinv(Bc[(aggregate - 1) * m .+ (1:m), candidates]) for aggregate in axes(AggOp, 1)]
+    for node in axes(AggOp, 2), aggregate in view(AggOp.rowval, nzrange(AggOp, node))
+        for i in (node - 1) * m .+ (1:m), idx in nzrange(Pt, i)
+            j = Pt.rowval[idx]
+            if isroot[i]
+                Pt.nzval[idx] = 1
+            elseif (j - 1) ÷ m + 1 == aggregate
+                Pt.nzval[idx] = transpose(view(B, i, candidates)) * view(X[aggregate], :, (j - 1) % m + 1)
             end
         end
     end
-
-    # Copy C-point rows from T into P
-    for col = 1:size(T, 2)
-        for idx in nzrange(T, col)
-            row = T.rowval[idx]
-            if splitting[row] == C_NODE
-                _add_entry!(P, row, col, T.nzval[idx])
-            end
-        end
-    end
-end
-
-function _get_entry(P::SparseMatrixCSC, row, col)
-    for idx in nzrange(P, col)
-        if P.rowval[idx] == row
-            return P.nzval[idx]
-        end
-    end
-    return zero(eltype(P))
-end
-
-function _add_entry!(P::SparseMatrixCSC, row, col, val)
-    for idx in nzrange(P, col)
-        if P.rowval[idx] == row
-            P.nzval[idx] += val
-            return
-        end
-    end
+    Pt
 end
 
 """
-Drop zero columns from prolongator P and corresponding rows from B_coarse.
-Returns (P_new, B_new).
+    root_node_amg(A, [Val{bs}]; kwargs...)
+
+Root-node AMG hierarchy following Manteuffel, Olson, Schroder & Southworth,
+"A root-node based algebraic multigrid method", SIAM J. Sci. Comput. 39(5), 2017.
+
+Keyword arguments:
+* `B`: near null space candidates as columns, defaults to the constant vector.
+* `dofs_per_node`: number of unknowns per node of a vector problem. The unknowns of each
+  node must be numbered consecutively.
+* `smooth`: prolongation smoother, see [`EnergyProlongation`](@ref).
+* `symmetry`, `strength`, `aggregate`, `presmoother`, `postsmoother`, `improve_candidates`,
+  `max_levels`, `max_coarse`, `verbose`, `coarse_solver`: as for `smoothed_aggregation`.
 """
-function _drop_zero_columns(P::SparseMatrixCSC{Tv,Ti}, B_coarse) where {Tv,Ti}
-    nc = size(P, 2)
-    keep = falses(nc)
-    for col = 1:nc
-        for idx in nzrange(P, col)
-            if P.nzval[idx] != zero(Tv)
-                keep[col] = true
-                break
-            end
-        end
-    end
-    all(keep) && return P, B_coarse
-
-    keep_idx = findall(keep)
-    P_new = P[:, keep_idx]
-    B_new = isa(B_coarse, AbstractMatrix) ? B_coarse[keep_idx, :] : B_coarse[keep_idx]
-    return P_new, B_new
-end
-
-"""
-    root_node_aggregation(S, splitting)
-
-Form aggregates around C-points (root nodes).
-Each C-point is the root of its aggregate. F-points join the aggregate
-of their strongest C-point neighbor.
-
-Returns `(AggOp, c_map, n_coarse)`:
-- `AggOp`: n_coarse × n_fine aggregation operator
-- `c_map`: maps fine node index to coarse node index (0 for F-points)
-- `n_coarse`: number of coarse nodes (= number of C-points)
-"""
-function root_node_aggregation(S::SparseMatrixCSC{Tv,Ti}, splitting) where {Tv,Ti}
-    n = size(S, 1)
-
-    # Number the C-points
-    n_coarse = 0
-    c_map = zeros(Ti, n)
-    for i = 1:n
-        if splitting[i] == C_NODE
-            n_coarse += 1
-            c_map[i] = n_coarse
-        end
-    end
-
-    # Assign each node to an aggregate
-    aggregate = zeros(Ti, n)
-
-    # C-points get their own aggregate
-    for i = 1:n
-        if splitting[i] == C_NODE
-            aggregate[i] = c_map[i]
-        end
-    end
-
-    # F-points join the aggregate of their strongest C-point neighbor
-    for i = 1:n
-        splitting[i] == C_NODE && continue
-        best_val = zero(Tv)
-        best_agg = zero(Ti)
-        for j in nzrange(S, i)
-            row = S.rowval[j]
-            val = S.nzval[j]
-            if splitting[row] == C_NODE && val > best_val
-                best_val = val
-                best_agg = c_map[row]
-            end
-        end
-        aggregate[i] = best_agg
-    end
-
-    # Build sparse aggregation operator (n_coarse × n_fine)
-    I = Ti[]
-    J = Ti[]
-    V = Tv[]
-    for i = 1:n
-        if aggregate[i] > 0
-            push!(I, aggregate[i])
-            push!(J, Ti(i))
-            push!(V, one(Tv))
-        end
-    end
-
-    AggOp = sparse(I, J, V, n_coarse, n)
-    return AggOp, c_map, n_coarse
+function root_node_amg(_A::Union{Symmetric, Hermitian}, args...; kwargs...)
+    A, symmetry = get_symmetry_and_data(_A)
+    return root_node_amg(A, args...; symmetry, kwargs...)
 end
 
 function root_node_amg(A::TA,
                     ::Type{Val{bs}}=Val{1};
                     B = nothing,
-                    symmetry = HermitianSymmetry(),
+                    dofs_per_node = 1,
+                    symmetry = default_symmetry(A),
                     strength = SymmetricStrength(),
-                    CF = RS(),
+                    aggregate = StandardAggregation(),
                     smooth = EnergyProlongation(),
                     presmoother = GaussSeidel(),
                     postsmoother = GaussSeidel(),
                     improve_candidates = GaussSeidel(iter=4),
                     max_levels = 10,
                     max_coarse = 10,
-                    keep = false,
                     verbose = false,
-                    coarse_solver = Pinv, kwargs...) where {T,V,bs,TA<:SparseMatrixCSC{T,V}}
+                    coarse_solver = _default_coarse_solver(A), kwargs...) where {T,V,bs,TA<:SparseMatrixCSC{T,V}}
 
     n = size(A, 1)
-    B = isnothing(B) ? ones(T, n) : copy(B)
-    @assert size(A, 1) == size(B, 1)
+    @assert n % dofs_per_node == 0
+    B = isnothing(B) ? ones(T, n, 1) : reshape(copy(B), n, :)
 
     levels = Vector{Level{TA, TA, Adjoint{T, TA}}}()
     bsr_flag = false
@@ -210,10 +95,13 @@ function root_node_amg(A::TA,
     residual!(w, size(A, 1))
 
     while length(levels) + 1 < max_levels && size(A, 1) > max_coarse
-        A, B, bsr_flag = extend_hierarchy_rn!(levels, strength, CF, smooth,
-                                improve_candidates, keep, A, B,
-                                symmetry, bsr_flag, verbose)
-        size(A, 1) == 0 && break
+        A, B, bsr_flag, stop_coarsening = extend_hierarchy_rn!(levels, strength, aggregate, smooth,
+                                improve_candidates, A, B, dofs_per_node,
+                                presmoother, postsmoother, symmetry, bsr_flag)
+        if stop_coarsening
+            _log_coarsening_stalled(A, max_coarse, length(levels) + 1)
+            break
+        end
         coarse_x!(w, size(A, 1))
         coarse_b!(w, size(A, 1))
         residual!(w, size(A, 1))
@@ -221,48 +109,31 @@ function root_node_amg(A::TA,
 
     cs = coarse_solver(A)
     ml = MultiLevel(levels, A, cs, presmoother, postsmoother, w)
-
-    if verbose
-        @info ml
-    end
-
+    _log_hierarchy(ml, verbose)
     return ml
 end
 
-function extend_hierarchy_rn!(levels, strength, CF, smooth,
-                              improve_candidates, keep, A, B,
-                              symmetry, bsr_flag, verbose = false)
-
-    # Strength of connection
+function extend_hierarchy_rn!(levels, strength, aggregate, smooth,
+                              improve_candidates, A, B, dofs_per_node,
+                              presmoother, postsmoother, symmetry, bsr_flag)
     if symmetry isa HermitianSymmetry
-        S, _T = strength(A, bsr_flag)
+        S, _ = strength(A, bsr_flag)
     else
-        S, _T = strength(adjoint(A), bsr_flag)
+        S, _ = strength(adjoint(A), bsr_flag)
     end
+    dofs_per_node == 1 || (S = amalgamate(S, dofs_per_node))
+    AggOp, roots = aggregate_with_roots(aggregate, S)
+    size(AggOp, 1) == 0 && return A, B, bsr_flag, true
 
-    # C/F splitting
-    S_copy = copy(S)
-    remove_diag!(S_copy)
-    splitting = RS_CF_splitting(S_copy, adjoint(S_copy))
+    improve_candidates(A, B, zeros(eltype(B), size(B)), symmetry)
 
-    # Root-node aggregation
-    AggOp, c_map, n_coarse = root_node_aggregation(S, splitting)
-
-    # Improve candidates
-    b = zeros(size(A, 1), size(B, 2))
-    improve_candidates(A, B, b)
-    T_tent, B_coarse = fit_candidates(AggOp, B)
-
-    # Energy-minimizing prolongation
-    P = smooth(A, T_tent, S, B_coarse, splitting, c_map)
-    P, B_coarse = _drop_zero_columns(P, B_coarse)
+    P, Bc = smooth(A, S, AggOp, roots, B, dofs_per_node)
     R = construct_R(symmetry, P)
-
     RAP = R * A * P
 
-    push!(levels, Level(A, P, R))
+    pre = setup_smoother(presmoother, A, symmetry)
+    post = setup_smoother(postsmoother, A, symmetry)
+    push!(levels, Level(A, P, R, pre, post))
 
-    bsr_flag = true
-
-    RAP, B_coarse, bsr_flag
+    RAP, Bc, true, false
 end

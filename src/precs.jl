@@ -41,7 +41,7 @@ end
 """
    RootNodePreconBuilder(;blocksize=1, kwargs...)
 
-Return callable object constructing a  left algebraic multigrid preconditioner after Ruge & Stüben
+Return callable object constructing a left root-node algebraic multigrid preconditioner
 to be used with the `precs` API of LinearSolve.
 """
 struct RootNodePreconBuilder{Tk}

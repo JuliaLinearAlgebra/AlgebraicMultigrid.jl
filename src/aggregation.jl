@@ -75,6 +75,7 @@ function smoothed_aggregation(A::TA,
                         improve_candidates = GaussSeidel(iter=4),
                         max_levels = 10,
                         max_coarse = 10,
+                        dofs_per_node = 1,
                         diagonal_dominance = false,
                         keep = false,
                         verbose = false,
@@ -85,6 +86,7 @@ function smoothed_aggregation(A::TA,
     n = size(A, 1)
     B = isnothing(B) ? ones(T,n) : copy(B)
     @assert size(A, 1) == size(B, 1)
+    @assert n % dofs_per_node == 0
 
     levels = Vector{Level{TA, TA, Adjoint{T, TA}}}()
     bsr_flag = false
@@ -96,11 +98,12 @@ function smoothed_aggregation(A::TA,
     while length(levels) + 1 < max_levels && size(A, 1) > max_coarse
         @timeit_debug "extend_hierarchy!" A, B, bsr_flag, stop_coarsening = extend_hierarchy_sa!(levels, strength, aggregate, smooth,
                                 improve_candidates, diagonal_dominance,
-                                keep, A, B, presmoother, postsmoother, symmetry, bsr_flag)
+                                keep, A, B, presmoother, postsmoother, symmetry, bsr_flag, dofs_per_node)
         if stop_coarsening
             _log_coarsening_stalled(A, max_coarse, length(levels) + 1)
             break
         end
+        dofs_per_node == 1 || (dofs_per_node = size(B, 2))
         coarse_x!(w, size(A, 1))
         coarse_b!(w, size(A, 1))
         residual!(w, size(A, 1))
@@ -115,7 +118,7 @@ end
 function extend_hierarchy_sa!(levels, strength, aggregate, smooth,
                             improve_candidates, diagonal_dominance,
                             keep, A, B, presmoother, postsmoother,
-                            symmetry, bsr_flag)
+                            symmetry, bsr_flag, dofs_per_node = 1)
 
     # Calculate strength of connection matrix
     @timeit_debug "strength" if symmetry isa HermitianSymmetry
@@ -125,10 +128,13 @@ function extend_hierarchy_sa!(levels, strength, aggregate, smooth,
     end
 
     # Aggregation operator
-    @timeit_debug "aggregation" AggOp = aggregate(S)
+    @timeit_debug "aggregation" AggOp = aggregate(dofs_per_node == 1 ? S : amalgamate(S, dofs_per_node))
 
     # Cannot coarsen further if no aggregates were formed (e.g. all nodes isolated)
     size(AggOp, 1) == 0 && return A, B, bsr_flag, true
+
+    # Unknowns join the aggregate of their node
+    dofs_per_node == 1 || (AggOp = AggOp[:, (0:size(A, 1)-1) .÷ dofs_per_node .+ 1])
 
     # Improve candidates
     b = zeros(eltype(A), size(A,1),size(B,2))
@@ -198,7 +204,7 @@ function fit_candidates(AggOp, B::AbstractMatrix; tol=1e-10)
     @assert n_fine2 == n_fine
     n_coarse = m * n_agg
     T = eltype(B)
-    Qs = spzeros(T, n_fine, n_coarse) # TODO use CSR here as the algorithm becomes easier
+    Qs = spzeros(T, eltype(A.rowval), n_fine, n_coarse) # TODO use CSR here as the algorithm becomes easier
     R = zeros(T, n_coarse, m)
 
     for agg in 1:n_agg

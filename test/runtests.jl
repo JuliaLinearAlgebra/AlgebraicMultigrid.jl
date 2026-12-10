@@ -10,6 +10,7 @@ using Random: seed!
 
 include("sa_tests.jl")
 include("root_node_tests.jl")
+include("test_energy_prolongation.jl")
 include("cycle_tests.jl")
 include("nns_test.jl")
 

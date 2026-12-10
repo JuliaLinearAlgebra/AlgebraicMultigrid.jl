@@ -39,11 +39,14 @@ export ruge_stuben
 include("aggregate.jl")
 export StandardAggregation
 
-include("rootnode.jl")
-export root_node_amg
-
 include("aggregation.jl")
 export fit_candidates, smoothed_aggregation
+
+include("energy.jl")
+export EnergyProlongation, RowFilter
+
+include("rootnode.jl")
+export root_node_amg
 
 include("preconditioner.jl")
 export aspreconditioner

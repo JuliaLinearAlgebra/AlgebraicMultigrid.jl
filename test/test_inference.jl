@@ -4,7 +4,7 @@
     Ac = poisson(ComplexF64, (20, 20))
     bc = rand(ComplexF64, size(Ac, 1))
 
-    for (A, b, mls) in ((A, b, (ruge_stuben(A), smoothed_aggregation(A))),
+    for (A, b, mls) in ((A, b, (ruge_stuben(A), smoothed_aggregation(A), root_node_amg(A))),
                         (Ac, bc, (ruge_stuben(Ac),)))
         for ml in mls
             # Preconditioner application, called once per Krylov iteration
@@ -21,6 +21,7 @@
     # CommonSolve interface
     @inferred solve(A, b, RugeStubenAMG())
     @inferred solve(A, b, SmoothedAggregationAMG())
+    @inferred solve(A, b, RootNodeAMG())
     @inferred solve(Ac, bc, RugeStubenAMG())
     # `log = true` returns `(x, residuals)`
     x, residuals = solve(A, b, RugeStubenAMG(); log = true)
@@ -40,7 +41,8 @@ end
         A = poisson(T, (40, 40))
         b = rand(T, size(A, 1))
         for ml in (ruge_stuben(A; coarse_solver = AlgebraicMultigrid.Pinv),
-                   smoothed_aggregation(A; coarse_solver = AlgebraicMultigrid.Pinv))
+                   smoothed_aggregation(A; coarse_solver = AlgebraicMultigrid.Pinv),
+                   root_node_amg(A; coarse_solver = AlgebraicMultigrid.Pinv))
             for cycle in (AlgebraicMultigrid.V(), AlgebraicMultigrid.W(), AlgebraicMultigrid.F())
                 p = aspreconditioner(ml, cycle)
                 x = zero(b)

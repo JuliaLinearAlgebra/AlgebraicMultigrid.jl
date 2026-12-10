@@ -59,7 +59,7 @@ c = cg(A, A*ones(1000), Pl = p)
 
 ### As a preconditioner with LinearSolve.jl
 
-`RugeStubenPreconBuilder` and `SmoothedAggregationPreconBuilder` work with the 
+`RugeStubenPreconBuilder`, `SmoothedAggregationPreconBuilder` and `RootNodePreconBuilder` work with the
 [`precs` API](https://docs.sciml.ai/LinearSolve/stable/basics/Preconditioners/#Specifying-Preconditioners)
 of LinearSolve.jl
 
@@ -74,7 +74,41 @@ sol = solve(prob, strategy, atol=1.0e-14)
 
 strategy = KrylovJL_CG(precs = SmoothedAggregationPreconBuilder())
 sol = solve(prob, strategy, atol=1.0e-14)
+
+strategy = KrylovJL_CG(precs = RootNodePreconBuilder())
+sol = solve(prob, strategy, atol=1.0e-14)
 ```
+
+## Near null space and vector problems
+
+`smoothed_aggregation` and `root_node_amg` accept the near null space as columns of `B`,
+e.g. the rigid body modes in elasticity. For vector problems pass the number of unknowns per node,
+which must be numbered consecutively, to aggregate nodes instead of single unknowns:
+
+```julia
+ml = smoothed_aggregation(K; B = rigid_body_modes, dofs_per_node = 3)
+```
+
+## Energy-minimizing prolongation
+
+`EnergyProlongation` minimizes the energy of the prolongator on a fixed sparsity pattern
+while interpolating `B` exactly. It replaces the Jacobi smoothing of smoothed aggregation,
+
+```julia
+ml = smoothed_aggregation(K; B = rigid_body_modes, dofs_per_node = 3, smooth = EnergyProlongation())
+```
+
+and is the default of root-node AMG, which keeps one coarse node per aggregate and
+interpolates it by injection:
+
+```julia
+A = poisson((100, 100))
+ml = root_node_amg(A, smooth = EnergyProlongation(degree = 2, prefilter = RowFilter(θ = 0.2)))
+```
+
+`degree` widens the sparsity pattern and `RowFilter` drops small entries before or after the minimization.
+Root-node AMG has fewer coarse unknowns than there are rigid body modes per aggregate. In elasticity it therefore
+needs a larger `degree` (2 in 2D and 3 in 3D on structured test problems); prefer energy-minimizing smoothed aggregation there.
 
 ## Custom smoothers
 
@@ -100,6 +134,8 @@ This package currently supports:
 AMG Styles:
 * Ruge-Stuben Solver
 * Smoothed Aggregation (SA) with handling of user-provided near null spaces
+* Root-Node AMG with handling of user-provided near null spaces
+* Energy-minimizing prolongation for both
 
 Strength of Connection:
 * Classical Strength of Connection
@@ -116,8 +152,7 @@ Cycling:
 In the future, this package will support:
 1. Other splitting methods (like CLJP)
 2. AMLI cycles
-3. Root-Node AMG
-4. Shared-memory parallelization of relevant internal functions
+3. Shared-memory parallelization of relevant internal functions
 
 #### Acknowledgements
 This package has been heavily inspired by the [`PyAMG`](http://github.com/pyamg/pyamg) project.

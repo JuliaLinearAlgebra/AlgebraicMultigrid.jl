@@ -41,6 +41,8 @@ end
     @testset "$name converges with default settings" for (name, solver) in (
         ("ruge_stuben", ruge_stuben),
         ("smoothed_aggregation", smoothed_aggregation),
+        ("root_node_amg", root_node_amg),
+        ("smoothed_aggregation with energy minimization", A -> smoothed_aggregation(A; smooth = EnergyProlongation())),
     )
         ml = solver(A)
         x, residuals = AMG._solve(ml, b; maxiter = 30, reltol = 1e-8, log = true)
