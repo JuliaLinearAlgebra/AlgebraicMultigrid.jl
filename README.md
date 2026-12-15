@@ -113,6 +113,9 @@ Smoothers:
 Cycling:
 * V, W and F cycles
 
+Matrices:
+* Real and complex, with Hermitian, complex symmetric or no symmetry
+
 In the future, this package will support:
 1. Other splitting methods (like CLJP)
 2. AMLI cycles

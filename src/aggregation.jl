@@ -36,9 +36,11 @@ function weight(::LocalWeighting, S, ω)
             D[row] += abs(val)
         end
     end
+    # Row sums of magnitudes, with the phase of the diagonal.
+    d = diag(S)
     for i = 1:size(D, 1)
         if D[i] != 0
-            D[i] = 1/D[i]
+            D[i] = 1 / (D[i] * (iszero(d[i]) ? one(d[i]) : sign(d[i])))
         end
     end
     D_inv_S = scale_rows(S, D)
@@ -83,7 +85,7 @@ function smoothed_aggregation(A::TA,
     @timeit_debug "prologue" begin
 
     n = size(A, 1)
-    B = isnothing(B) ? ones(T,n) : copy(B)
+    B = isnothing(B) ? ones(T,n) : Array{T}(B)
     @assert size(A, 1) == size(B, 1)
 
     levels = Vector{Level{TA, TA, Adjoint{T, TA}}}()
@@ -118,10 +120,10 @@ function extend_hierarchy_sa!(levels, strength, aggregate, smooth,
                             symmetry, bsr_flag)
 
     # Calculate strength of connection matrix
-    @timeit_debug "strength" if symmetry isa HermitianSymmetry
-        S, _T = strength(A, bsr_flag)
-    else
+    @timeit_debug "strength" if symmetry isa NoSymmetry
         S, _T = strength(adjoint(A), bsr_flag)
+    else
+        S, _T = strength(A, bsr_flag)
     end
 
     # Aggregation operator
@@ -156,23 +158,17 @@ function extend_hierarchy_sa!(levels, strength, aggregate, smooth,
 end
 construct_R(::HermitianSymmetry, P) = P'
 construct_R(::NoSymmetry, P) = P'
+construct_R(::ComplexSymmetry, P) = conj(P)'
 
 function fit_candidates(AggOp, B::AbstractVector; tol=1e-10)
-    A = adjoint(AggOp)
-    n_fine, n_coarse = size(A)
+    pattern = adjoint(AggOp)
+    n_fine, n_coarse = size(pattern)
     n_col = n_coarse
 
     R = zeros(eltype(B), n_coarse)
-    Qx = copy(B)
-    # copy!(A.nzval, B)
+    A = SparseMatrixCSC(n_fine, n_coarse, pattern.colptr, pattern.rowval, B[pattern.rowval])
     for i = 1:n_col
-        for j in nzrange(A,i)
-            row = A.rowval[j]
-            A.nzval[j] = B[row]
-        end
-    end
-    for i = 1:n_col
-        norm_i = norm_col(A, Qx, i)
+        norm_i = norm_col(A, B, i)
         threshold_i = tol * norm_i
         if norm_i > threshold_i
             scale = 1 / norm_i
@@ -187,7 +183,6 @@ function fit_candidates(AggOp, B::AbstractVector; tol=1e-10)
         end
     end
 
-    # SparseMatrixCSC(size(A)..., A.colptr, A.rowval, Qx), R
     A, R
 end
 
@@ -229,11 +224,9 @@ function fit_candidates(AggOp, B::AbstractMatrix; tol=1e-10)
 end
 
 function norm_col(A, Qx, i)
-    s = zero(eltype(A))
+    s = zero(real(eltype(Qx)))
     for j in nzrange(A, i)
-        val = Qx[A.rowval[j]]
-        # val = A.nzval[A.rowval[j]]
-        s += val*val
+        s += abs2(Qx[A.rowval[j]])
     end
     sqrt(s)
 end

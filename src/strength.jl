@@ -9,23 +9,15 @@ function (c::Classical)(At::SparseMatrixCSC{Tv,Ti}) where {Ti,Tv}
     θ = c.θ
 
     m, n = size(At)
-    T = real(copy(At))
+    T = abs.(At)
 
     for i = 1:n
         _m = find_max_off_diag(T, i)
         threshold = θ * _m
         for j in nzrange(T, i)
-            row = T.rowval[j]
-            val = T.nzval[j]
-
-            if row != i
-                if abs(val) >= threshold
-                    T.nzval[j] = abs(val)
-                else
-                    T.nzval[j] = 0
-                end
+            if T.rowval[j] != i && T.nzval[j] < threshold
+                T.nzval[j] = 0
             end
-
         end
     end
     
@@ -74,53 +66,32 @@ struct SymmetricStrength{T} <: Strength
 end
 SymmetricStrength() = SymmetricStrength(0.)
 
-function (s::SymmetricStrength{T})(A::AbstractMatrix{<: Real}, bsr_flag = false) where {T}
+function (s::SymmetricStrength)(A::AbstractMatrix, bsr_flag = false)
 
     θ = s.θ
 
     if bsr_flag && θ == 0
         S = SparseMatrixCSC(size(A)...,
-                    A.colptr, A.rowval, ones(eltype(A), size(A.rowval)))
+                    A.colptr, A.rowval, ones(real(eltype(A)), size(A.rowval)))
         return S, S
-    else
-        S = copy(A)
     end
-    n = size(A, 1)
-    diags = Vector{eltype(A)}(undef, n)
+    S = abs.(A)
+    diags = diag(S)
 
-    for i = 1:n
-        diag = zero(eltype(A))
-        for j in nzrange(A, i)
-            row = A.rowval[j]
-            val = A.nzval[j]
-            if row == i
-                diag += val
-            end
-        end
-        diags[i] = norm(diag)
-    end
-
-    for i = 1:n
+    for i = 1:size(S, 1)
         eps_Aii = θ * θ * diags[i]
-        for j in nzrange(A, i)
-            row = A.rowval[j]
-            val = A.nzval[j]
-            if row != i
-                if val*val < eps_Aii * diags[row]
-                    S.nzval[j] = 0
-                end
+        for j in nzrange(S, i)
+            row = S.rowval[j]
+            val = S.nzval[j]
+            if row != i && val*val < eps_Aii * diags[row]
+                S.nzval[j] = 0
             end
         end
     end
 
     dropzeros!(S)
 
-    S.nzval .= abs.(S.nzval)
-    scale_cols_by_largest_entry!(S)    
+    scale_cols_by_largest_entry!(S)
 
     S, S
-end
-
-function (s::SymmetricStrength{T})(A::AbstractMatrix{<: Complex}, bsr_flag = false) where {T}
-    return error("Symmetric strength not implemented for complex matrices.")
 end

@@ -59,29 +59,33 @@ function _scratch_for(tmp, x)
     return T === eltype(tmp) ? tmp : similar(tmp, T)
 end
 
-struct FastGSSmoother{S <: Sweep, Tv, Ti}
+# The smoothers for these read column `i` of the CSC matrix as its row `i`, see `mirror`.
+const MirrorSymmetry = Union{HermitianSymmetry, ComplexSymmetry}
+
+struct FastGSSmoother{S <: Sweep, Tv, Ti, Sym <: MirrorSymmetry}
     A::SparseMatrixCSC{Tv, Ti}
     sweep::S
     iter::Int
+    symmetry::Sym
 end
 
-function setup_smoother(config::GaussSeidel, A, symmetry::HermitianSymmetry)
-    return FastGSSmoother(A, config.sweep, config.iter)
+function setup_smoother(config::GaussSeidel, A, symmetry::MirrorSymmetry)
+    return FastGSSmoother(A, config.sweep, config.iter, symmetry)
 end
 
 function smooth!(x, s::FastGSSmoother{S}, b) where {S}
-    (; A, iter) = s
+    (; A, iter, symmetry) = s
     for i in 1:iter
         if S === ForwardSweep || S === SymmetricSweep
-            gs!(A, b, x, 1, 1, size(A, 1))
+            gs!(A, b, x, 1, 1, size(A, 1), symmetry)
         end
         if S === BackwardSweep || S === SymmetricSweep
-            gs!(A, b, x, size(A, 1), -1, 1)
+            gs!(A, b, x, size(A, 1), -1, 1, symmetry)
         end
     end
 end
 
-function gs!(A::SparseMatrixCSC, b, x, start, step, stop)
+function gs!(A::SparseMatrixCSC, b, x, start, step, stop, symmetry)
     n = size(A, 1)
     z = zero(eltype(A))
     # Accumulate in the promoted type so `rsum` stays type-stable when `x` is wider
@@ -96,7 +100,7 @@ function gs!(A::SparseMatrixCSC, b, x, start, step, stop)
                 row = A.rowval[j]
                 val = A.nzval[j]
                 d = ifelse(i == row, val, d)
-                rsum += ifelse(i == row, zr, val * x[row, col])
+                rsum += ifelse(i == row, zr, mirror(symmetry, val) * x[row, col])
             end
             x[i, col] = ifelse(d == 0, x[i, col], (b[i, col] - rsum) / d)
         end
@@ -112,25 +116,26 @@ Jacobi(ω; iter=1) = Jacobi(ω, nothing, iter)
 Jacobi(ω, x::TX; iter=1) where {T, TX<:AbstractArray{T}} = Jacobi{T,TX}(ω, similar(x), iter)
 Jacobi(x::TX, ω=0.5; iter=1) where {T, TX<:AbstractArray{T}} = Jacobi{T,TX}(ω, similar(x), iter)
 
-struct FastJacobiSmoother{Tv, Ti, TX, numT}
+struct FastJacobiSmoother{Tv, Ti, TX, numT, Sym <: MirrorSymmetry}
     A::SparseMatrixCSC{Tv, Ti}
     iter::Int
     temp::TX
     ω::numT
+    symmetry::Sym
 end
 
 # A user-supplied `temp` fits only the level it was sized for; other levels get their own.
 _jacobi_temp(config, A) =
     config.temp !== nothing && length(config.temp) == size(A, 1) ? config.temp : _default_scratch(A)
 
-function setup_smoother(config::Jacobi, A, symmetry::HermitianSymmetry)
+function setup_smoother(config::Jacobi, A, symmetry::MirrorSymmetry)
     temp = _jacobi_temp(config, A)
-    return FastJacobiSmoother(A, config.iter, temp, config.ω)
+    return FastJacobiSmoother(A, config.iter, temp, config.ω, symmetry)
 end
 
 function smooth!(x, jacobi::FastJacobiSmoother, b)
 
-    (; A, ω, iter) = jacobi
+    (; A, ω, iter, symmetry) = jacobi
     # `temp` holds a copy of the current iterate, so it must be as wide as `x`.
     temp = _scratch_for(jacobi.temp, x)
     one = Base.one(eltype(A))
@@ -151,7 +156,7 @@ function smooth!(x, jacobi::FastJacobiSmoother, b)
                     val = A.nzval[j]
 
                     diag = ifelse(row == i, val, diag)
-                    rsum += ifelse(row == i, zr, val * temp[row])
+                    rsum += ifelse(row == i, zr, mirror(symmetry, val) * temp[row])
                 end
 
                 xcand = (one - ω) * temp[i] + ω * ((b[i, col] - rsum) / diag)
@@ -202,30 +207,31 @@ end
 SOR(ω; iter = 1) = SOR(ω, SymmetricSweep(), iter)
 SOR(ω, s::Sweep) = SOR(ω, s, 1)
 
-struct FastSORSmoother{S <: Sweep, Tv, Ti, numT}
+struct FastSORSmoother{S <: Sweep, Tv, Ti, numT, Sym <: MirrorSymmetry}
     A::SparseMatrixCSC{Tv, Ti}
     sweep::S
     iter::Int
     ω::numT
+    symmetry::Sym
 end
 
-function setup_smoother(config::SOR, A, symmetry::HermitianSymmetry)
-    return FastSORSmoother(A, config.sweep, config.iter, config.ω)
+function setup_smoother(config::SOR, A, symmetry::MirrorSymmetry)
+    return FastSORSmoother(A, config.sweep, config.iter, config.ω, symmetry)
 end
 
 function smooth!(x, sor::FastSORSmoother{S}, b) where {S<:Sweep}
-    (; A) = sor
+    (; A, symmetry) = sor
     for i in 1:sor.iter
         if S === ForwardSweep || S === SymmetricSweep
-            sor_step!(A, b, x, sor.ω, 1, 1, size(A, 1))
+            sor_step!(A, b, x, sor.ω, 1, 1, size(A, 1), symmetry)
         end
         if S === BackwardSweep || S === SymmetricSweep
-            sor_step!(A, b, x, sor.ω, size(A, 1), -1, 1)
+            sor_step!(A, b, x, sor.ω, size(A, 1), -1, 1, symmetry)
         end
     end
 end
 
-function sor_step!(A, b, x, ω, start, step, stop)
+function sor_step!(A, b, x, ω, start, step, stop, symmetry)
     n = size(A, 1)
     z = zero(eltype(A))
     zr = zero(promote_type(eltype(A), eltype(x)))  # see gs!
@@ -237,7 +243,7 @@ function sor_step!(A, b, x, ω, start, step, stop)
                 row = A.rowval[j]
                 val = A.nzval[j]
                 d = ifelse(i == row, val, d)
-                rsum += ifelse(i == row, zr, val * x[row, col])
+                rsum += ifelse(i == row, zr, mirror(symmetry, val) * x[row, col])
             end
             x[i, col] = ifelse(d == 0, x[i, col], (1 - ω) * x[i, col] + (ω / d) * (b[i, col] - rsum))
         end

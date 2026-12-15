@@ -40,14 +40,10 @@ function ruge_stuben(A::TA,
 end
 
 function extend_hierarchy_rs!(levels, strength, CF, A::SparseMatrixCSC{Ti,Tv}, presmoother, postsmoother, symmetry) where {Ti,Tv}
-    if symmetry isa HermitianSymmetry
-        At = A
-    else
-        At = adjoint(A)
-    end
+    At = rows_as_columns(A, symmetry)
     @timeit_debug "strength" S, T = strength(At)
     @timeit_debug "splitting" splitting = CF(S)
-    @timeit_debug "interpolation" P, R = direct_interpolation(At, T, splitting)
+    @timeit_debug "interpolation" P, R = direct_interpolation(At, T, splitting, symmetry)
     size(P, 2) == 0 && return A, true
     @timeit_debug "RAP" RAP = R * A * P
 
@@ -60,15 +56,18 @@ function extend_hierarchy_rs!(levels, strength, CF, A::SparseMatrixCSC{Ti,Tv}, p
     return RAP, false
 end
 
-function direct_interpolation(At, T, splitting)
+# Column `i` of `At` holds row `i` of the matrix to be interpolated.
+function direct_interpolation(At, T, splitting, symmetry = NoSymmetry())
     T = typeof(At)(T)
     fill!(T.nzval, eltype(At)(1))
     T .= At .* T
     
     @timeit_debug "di pass1" Pp = rs_direct_interpolation_pass1(T, splitting)
     @timeit_debug "di pass2" Px, Pj, Pp = rs_direct_interpolation_pass2(At, T, splitting, Pp)
+    # `Px` holds the transpose of the interpolation: R = Pᵀ for ComplexSymmetry, R = Pᴴ otherwise.
+    symmetry isa ComplexSymmetry || conj!(Px)
     R = SparseMatrixCSC(isempty(Pj) ?  0 : maximum(Pj), size(At, 1), Pp, Pj, Px)
-    P = R'
+    P = symmetry isa ComplexSymmetry ? conj(R)' : R'
 
     P, R
 end
@@ -110,13 +109,23 @@ function rs_direct_interpolation_pass2(At::SparseMatrixCSC{Tv,Ti},
             Bj[Bp[i]] = i
             Bx[Bp[i]] = 1
         else
+            diag = zero(Tv)
+            for j in nzrange(At, i)
+                if At.rowval[j] == i
+                    diag += At.nzval[j]
+                end
+            end
+            # Couplings are split by their sign relative to the diagonal.
+            ref = iszero(diag) ? one(Tv) : diag
+            isneg(a) = real(a * conj(ref)) < 0
+
             sum_strong_pos = zero(Tv)
             sum_strong_neg = zero(Tv)
             for j in nzrange(T, i)
                 row = T.rowval[j]
                 sval = T.nzval[j]
                 if splitting[row] == C_NODE
-                    if real(sval) < 0
+                    if isneg(sval)
                         sum_strong_neg += sval
                     else
                         sum_strong_pos += sval
@@ -125,14 +134,11 @@ function rs_direct_interpolation_pass2(At::SparseMatrixCSC{Tv,Ti},
             end
             sum_all_pos = zero(Tv)
             sum_all_neg = zero(Tv)
-            diag = zero(Tv)
             for j in nzrange(At, i)
                 row = At.rowval[j]
                 aval = At.nzval[j]
-                if row == i
-                    diag += aval
-                else
-                    if real(aval) < 0
+                if row != i
+                    if isneg(aval)
                         sum_all_neg += aval
                     else
                         sum_all_pos += aval
@@ -142,28 +148,23 @@ function rs_direct_interpolation_pass2(At::SparseMatrixCSC{Tv,Ti},
 
             if sum_strong_pos == 0
                 beta = zero(diag)
-                if real(diag) >= 0
-                    diag += sum_all_pos
-                end
+                diag += sum_all_pos
             else
                 beta = sum_all_pos / sum_strong_pos
             end
 
             if sum_strong_neg == 0
                 alpha = zero(diag)
-                if real(diag) < 0
-                    diag += sum_all_neg
-                end
             else
                 alpha = sum_all_neg / sum_strong_neg
             end
 
-            if isapprox(real(diag), 0, atol=eps(real(Tv)))
+            if abs(diag) <= eps(real(Tv))
                 neg_coeff = Tv(0)
                 pos_coeff = Tv(0)
             else
-                neg_coeff = alpha / diag
-                pos_coeff = beta / diag
+                neg_coeff = -alpha / diag
+                pos_coeff = -beta / diag
             end
 
             nnz = Bp[i]
@@ -172,10 +173,10 @@ function rs_direct_interpolation_pass2(At::SparseMatrixCSC{Tv,Ti},
                 sval = T.nzval[j]
                 if splitting[row] == C_NODE
                     Bj[nnz] = row
-                    if real(sval) < 0
-                        Bx[nnz] = abs(neg_coeff * sval)
+                    if isneg(sval)
+                        Bx[nnz] = neg_coeff * sval
                     else
-                        Bx[nnz] = abs(pos_coeff * sval)
+                        Bx[nnz] = pos_coeff * sval
                     end
                     nnz += 1
                 end
