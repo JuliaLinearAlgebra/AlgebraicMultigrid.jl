@@ -62,6 +62,18 @@ P, R = AlgebraicMultigrid.direct_interpolation(A, copy(A), splitting)
               0.0  1.0  0.0
               0.0  0.5  0.5
               0.0  0.0  1.0 ]
+
+# Couplings of both signs: weights keep their sign, and do not depend on a global sign or phase of the matrix.
+A = sparse([4.0 -2 0 0 0; -2 4 1 0 0; 0 1 4 -2 0; 0 0 -2 4 1; 0 0 0 1 4])
+for s in (1.0, -1.0, 1.0im, cis(2.0))
+    P, R = AlgebraicMultigrid.direct_interpolation(s * A, s * A, splitting)
+    @test P ≈ [ 1.0   0.0    0.0
+                0.5  -0.25   0.0
+                0.0   1.0    0.0
+                0.0   0.5   -0.25
+                0.0   0.0    1.0 ]
+end
+
 A = include("thing.jl")
 ml = ruge_stuben(A)
 @test size(ml.levels[2].A, 1) == 19

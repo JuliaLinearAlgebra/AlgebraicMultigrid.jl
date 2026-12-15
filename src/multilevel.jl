@@ -195,7 +195,7 @@ Base.@constprop :aggressive function _solve!(x, ml::MultiLevel, b::AbstractArray
 
     A = length(ml) == 1 ? ml.final_A : ml.levels[1].A
     V = promote_type(eltype(A), eltype(b))
-    log && (residuals = Vector{V}())
+    log && (residuals = Vector{real(V)}())
     normres = normb = norm(b)
     if normb != 0
         abstol = max(reltol * normb, abstol)

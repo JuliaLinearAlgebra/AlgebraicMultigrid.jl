@@ -4,29 +4,35 @@ end
 struct HermitianSymmetry
 end
 
+struct ComplexSymmetry
+end
+
 """
     default_symmetry(A)
 
-Symmetry hint used when the caller does not pass one: `HermitianSymmetry()` if `A` is
-Hermitian (symmetric, for real `A`), `NoSymmetry()` otherwise. The fast smoother and
-hierarchy paths for `HermitianSymmetry` read the columns of the CSC matrix as its rows,
-which is only valid when `A` equals its adjoint.
+Symmetry hint used when the caller does not pass one: `HermitianSymmetry()` if `A` equals
+its adjoint (symmetric, for real `A`), `ComplexSymmetry()` if a complex `A` equals its
+transpose, `NoSymmetry()` otherwise. The restriction is `Pᵀ` for `ComplexSymmetry` and `Pᴴ`
+otherwise, so the coarse matrices and the preconditioner keep the symmetry of `A`.
 """
-default_symmetry(A) = ishermitian(A) ? HermitianSymmetry() : NoSymmetry()
-
-function get_symmetry_and_data(_A::AbstractMatrix{T}) where {T}
-    if _A isa Symmetric && T <: Real
-        A = _A.data
-        symmetry = HermitianSymmetry()
-    elseif _A isa Hermitian
-        A = _A.data
-        symmetry = HermitianSymmetry()
-    else
-        symmetry = NoSymmetry()
-        A = _A
-    end
-    return A, symmetry
+function default_symmetry(A)
+    ishermitian(A) && return HermitianSymmetry()
+    eltype(A) <: Complex && issymmetric(A) && return ComplexSymmetry()
+    return NoSymmetry()
 end
+
+get_symmetry_and_data(A::Hermitian) = A.data, HermitianSymmetry()
+get_symmetry_and_data(A::Symmetric{<:Real}) = A.data, HermitianSymmetry()
+get_symmetry_and_data(A::Symmetric) = A.data, ComplexSymmetry()
+
+# The entry A[i, j], given the stored entry `v = A[j, i]`.
+mirror(::HermitianSymmetry, v) = conj(v)
+mirror(::ComplexSymmetry, v) = v
+
+# CSC matrix whose column `i` holds row `i` of `A`.
+rows_as_columns(A, ::NoSymmetry) = copy(transpose(A))
+rows_as_columns(A, ::ComplexSymmetry) = A
+rows_as_columns(A, ::HermitianSymmetry) = eltype(A) <: Real ? A : conj(A)
 
 function adjoint(A)
     copy(A')

@@ -90,4 +90,25 @@ end
     @test mul!(zeros(20), p, x) ≈ A * x
 end
 
+@testset "Ruge-Stüben with positive off-diagonal couplings" begin
+    # D*K*D with D = diag(±1) is similar to K, so AMG must converge equally fast.
+    n = 16
+    K = poisson((n, n))
+    D = spdiagm([(-1.0)^(i + j) for i in 1:n for j in 1:n])
+    A = D * K * D
+    u = collect(1.0:n^2) ./ n^2
+    x, residuals = AlgebraicMultigrid._solve(ruge_stuben(A), A * u; log = true, reltol = 1e-10)
+    _, residuals_K = AlgebraicMultigrid._solve(ruge_stuben(K), K * (D * u); log = true, reltol = 1e-10)
+    @test x ≈ u
+    @test length(residuals) == length(residuals_K)
+end
+
+@testset "Negative definite matrix with $(nameof(amg))" for amg in (ruge_stuben, smoothed_aggregation)
+    K = poisson((16, 16))
+    b = K * (collect(1.0:16^2) ./ 16^2)
+    _, residuals = AlgebraicMultigrid._solve(amg(-K), -b; log = true, reltol = 1e-10)
+    _, residuals_K = AlgebraicMultigrid._solve(amg(K), b; log = true, reltol = 1e-10)
+    @test residuals ≈ residuals_K
+end
+
 end
