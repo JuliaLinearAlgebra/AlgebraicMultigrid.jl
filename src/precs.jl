@@ -1,3 +1,6 @@
+precs_matrix(A) = A
+precs_matrix(A::AbstractSparseMatrixCSC) = SparseMatrixCSC(A)
+
 """
     SmoothedAggregationPreconBuilder(;blocksize=1, kwargs...)
 
@@ -13,8 +16,8 @@ function SmoothedAggregationPreconBuilder(; blocksize = 1, kwargs...)
     return SmoothedAggregationPreconBuilder(blocksize, kwargs)
 end
 
-function (b::SmoothedAggregationPreconBuilder)(A::AbstractSparseMatrixCSC, p)
-    return (aspreconditioner(smoothed_aggregation(SparseMatrixCSC(A), Val{b.blocksize}; b.kwargs...)), I)
+function (b::SmoothedAggregationPreconBuilder)(A, p)
+    return (aspreconditioner(smoothed_aggregation(precs_matrix(A), Val{b.blocksize}; b.kwargs...)), I)
 end
 
 
@@ -33,6 +36,6 @@ function RugeStubenPreconBuilder(; blocksize = 1, kwargs...)
     return RugeStubenPreconBuilder(blocksize, kwargs)
 end
 
-function (b::RugeStubenPreconBuilder)(A::AbstractSparseMatrixCSC, p)
-    return (aspreconditioner(ruge_stuben(SparseMatrixCSC(A), Val{b.blocksize}; b.kwargs...)), I)
+function (b::RugeStubenPreconBuilder)(A, p)
+    return (aspreconditioner(ruge_stuben(precs_matrix(A), Val{b.blocksize}; b.kwargs...)), I)
 end

@@ -93,6 +93,21 @@ Users can choose from different coarse solvers.
 * AlgebraicMultigrid.QRSolver
 * AlgebraicMultigrid.Pinv
 
+## Matrix formats
+
+The hierarchy is set up and stored in the format of the matrix passed to the solver.
+Loading [SparseMatricesCSR.jl](https://github.com/gridap/SparseMatricesCSR.jl) adds `SparseMatrixCSR`:
+
+```julia
+using AlgebraicMultigrid, SparseMatricesCSR
+
+A = SparseMatrixCSR(poisson((100, 100)))
+ml = smoothed_aggregation(A) # the operators of all levels are `SparseMatrixCSR`
+```
+
+Only the coarse solver is constructed from a `SparseMatrixCSC` copy of the coarsest matrix.
+The functions a format has to implement are listed in `src/formats.jl`.
+
 ## Features and Roadmap
 
 This package currently supports:
@@ -112,6 +127,10 @@ Smoothers:
 
 Cycling:
 * V, W and F cycles
+
+Matrix formats:
+* `SparseMatrixCSC`
+* `SparseMatrixCSR` (with SparseMatricesCSR.jl)
 
 In the future, this package will support:
 1. Other splitting methods (like CLJP)

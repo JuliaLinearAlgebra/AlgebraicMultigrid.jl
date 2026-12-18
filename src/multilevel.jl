@@ -136,7 +136,7 @@ _print_residual(itr, normres) =
     @printf "Norm of residual at iteration %6d is %.4e\n" itr normres
 
 function _residual_norm!(res, A, x, b)
-    mul!(res, A, x)
+    apply_operator!(res, A, x)
     residual!(res, b)
     return norm(res)
 end
@@ -257,11 +257,11 @@ function __solve!(x, ml, cycle::Cycle, b, lvl)
     @timeit_debug "Presmoother" smooth!(x, ml.levels[lvl].presmoother, b)
 
     res = ml.workspace.res_vecs[lvl]
-    @timeit_debug "Residual eval" mul!(res, A, x)
+    @timeit_debug "Residual eval" apply_operator!(res, A, x)
     residual!(res, b)
 
     coarse_b = ml.workspace.coarse_bs[lvl]
-    @timeit_debug "Restriction" mul!(coarse_b, ml.levels[lvl].R, res)
+    @timeit_debug "Restriction" apply_operator!(coarse_b, ml.levels[lvl].R, res)
 
     coarse_x = ml.workspace.coarse_xs[lvl]
     coarse_x .= 0
@@ -271,7 +271,7 @@ function __solve!(x, ml, cycle::Cycle, b, lvl)
         coarse_x = __solve_next!(coarse_x, ml, cycle, coarse_b, lvl + 1)
     end
 
-    @timeit_debug "Prolongation" mul!(res, ml.levels[lvl].P, coarse_x)
+    @timeit_debug "Prolongation" apply_operator!(res, ml.levels[lvl].P, coarse_x)
     x .+= res
 
     @timeit_debug "Postsmoother" smooth!(x, ml.levels[lvl].postsmoother, b)

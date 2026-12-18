@@ -3,7 +3,11 @@ function ruge_stuben(_A::Union{Symmetric, Hermitian}, args...; kwargs...)
     return ruge_stuben(A, args...; symmetry, kwargs...)
 end
 
-function ruge_stuben(A::TA,
+function ruge_stuben(A::AbstractMatrix, args...; kwargs...)
+    return _ruge_stuben(setup_matrix(A), args...; kwargs...)
+end
+
+function _ruge_stuben(A::TA,
                 ::Type{Val{bs}}=Val{1};
                 strength = Classical(0.25),
                 symmetry = default_symmetry(A),
@@ -13,12 +17,12 @@ function ruge_stuben(A::TA,
                 max_levels = 10,
                 max_coarse = 10,
                 verbose = false,
-                coarse_solver = _default_coarse_solver(A), kwargs...) where {Ti,Tv,bs,TA<:SparseMatrixCSC{Ti,Tv}}
+                coarse_solver = _default_coarse_solver(A), kwargs...) where {bs,TA}
 
     # fails if near null space `B` is provided
     haskey(kwargs, :B) && kwargs[:B] !== nothing && error("near null space `B` is only supported for smoothed aggregation AMG, not Ruge-Stüben AMG.")
 
-    levels = Vector{Level{TA, Adjoint{Ti, TA}, TA}}()
+    levels = Vector{Level{TA, transfer_adjoint_type(TA), TA}}()
     w = MultiLevelWorkspace(Val{bs}, eltype(A))
     residual!(w, size(A, 1))
 
@@ -33,23 +37,19 @@ function ruge_stuben(A::TA,
         residual!(w, size(A, 1))
     end
 
-    @timeit_debug "coarse solver setup" cs = coarse_solver(A)
+    @timeit_debug "coarse solver setup" cs = coarse_solver(coarse_solver_matrix(A))
     ml = MultiLevel(levels, A, cs, presmoother, postsmoother, w)
     _log_hierarchy(ml, verbose)
     return ml
 end
 
-function extend_hierarchy_rs!(levels, strength, CF, A::SparseMatrixCSC{Ti,Tv}, presmoother, postsmoother, symmetry) where {Ti,Tv}
-    if symmetry isa HermitianSymmetry
-        At = A
-    else
-        At = adjoint(A)
-    end
+function extend_hierarchy_rs!(levels, strength, CF, A, presmoother, postsmoother, symmetry)
+    At = by_rows(A, symmetry)
     @timeit_debug "strength" S, T = strength(At)
     @timeit_debug "splitting" splitting = CF(S)
     @timeit_debug "interpolation" P, R = direct_interpolation(At, T, splitting)
     size(P, 2) == 0 && return A, true
-    @timeit_debug "RAP" RAP = R * A * P
+    @timeit_debug "RAP" RAP = rap(R, A, P)
 
     @timeit_debug "smoother setup" begin
         pre = setup_smoother(presmoother, A, symmetry)
@@ -60,30 +60,42 @@ function extend_hierarchy_rs!(levels, strength, CF, A::SparseMatrixCSC{Ti,Tv}, p
     return RAP, false
 end
 
+# Entries of `At` on the sparsity pattern of `T`, which is part of the pattern of `At`.
+function restrict_to_pattern(At, T)
+    vals = zeros(eltype(At), length(nonzeros(T)))
+    for i = 1:nslices(T)
+        k = first(nzrange(At, i))
+        for j in nzrange(T, i)
+            while nzindex(At, k) != nzindex(T, j)
+                k += 1
+            end
+            vals[j] = nonzeros(At)[k]
+        end
+    end
+    with_nonzeros(T, vals)
+end
+
 function direct_interpolation(At, T, splitting)
-    T = typeof(At)(T)
-    fill!(T.nzval, eltype(At)(1))
-    T .= At .* T
-    
+    T = restrict_to_pattern(At, T)
+
     @timeit_debug "di pass1" Pp = rs_direct_interpolation_pass1(T, splitting)
     @timeit_debug "di pass2" Px, Pj, Pp = rs_direct_interpolation_pass2(At, T, splitting, Pp)
-    R = SparseMatrixCSC(isempty(Pj) ?  0 : maximum(Pj), size(At, 1), Pp, Pj, Px)
-    P = R'
-
-    P, R
+    # The compressed slices of `X` are the rows of the prolongation
+    X = compressed(At, size(At, 1), isempty(Pj) ?  0 : maximum(Pj), Pp, Pj, Px)
+    return isrowmajor(X) ? (X, transfer_adjoint(X)) : (transfer_adjoint(X), X)
 end
 
 # calculates the number of nonzeros in each column of the interpolation matrix
-function rs_direct_interpolation_pass1(T, splitting)
+function rs_direct_interpolation_pass1(T::AbstractSparseMatrix{Tv,Ti}, splitting) where {Tv,Ti}
     n = size(T, 2)
-    Bp = ones(Int, n+1)
+    Bp = ones(Ti, n+1)
     nnzplus1 = 1
     for i = 1:n
         if splitting[i] == C_NODE
             nnzplus1 += 1
         else
             for j in nzrange(T, i)
-                row = T.rowval[j]
+                row = nzindex(T, j)
                 if splitting[row] == C_NODE
                     nnzplus1 += 1
                 end
@@ -95,9 +107,9 @@ function rs_direct_interpolation_pass1(T, splitting)
  end
 
 
-function rs_direct_interpolation_pass2(At::SparseMatrixCSC{Tv,Ti},
-                                                T::SparseMatrixCSC{Tv, Ti},
-                                                splitting::Vector{Ti},
+function rs_direct_interpolation_pass2(At::AbstractSparseMatrix{Tv,Ti},
+                                                T::AbstractSparseMatrix{Tv, Ti},
+                                                splitting,
                                                 Bp::Vector{Ti}) where {Tv,Ti}
                                                 
     Bx = zeros(Tv, Bp[end] - 1)
@@ -113,8 +125,8 @@ function rs_direct_interpolation_pass2(At::SparseMatrixCSC{Tv,Ti},
             sum_strong_pos = zero(Tv)
             sum_strong_neg = zero(Tv)
             for j in nzrange(T, i)
-                row = T.rowval[j]
-                sval = T.nzval[j]
+                row = nzindex(T, j)
+                sval = nonzeros(T)[j]
                 if splitting[row] == C_NODE
                     if real(sval) < 0
                         sum_strong_neg += sval
@@ -127,8 +139,8 @@ function rs_direct_interpolation_pass2(At::SparseMatrixCSC{Tv,Ti},
             sum_all_neg = zero(Tv)
             diag = zero(Tv)
             for j in nzrange(At, i)
-                row = At.rowval[j]
-                aval = At.nzval[j]
+                row = nzindex(At, j)
+                aval = nonzeros(At)[j]
                 if row == i
                     diag += aval
                 else
@@ -166,10 +178,10 @@ function rs_direct_interpolation_pass2(At::SparseMatrixCSC{Tv,Ti},
                 pos_coeff = beta / diag
             end
 
-            nnz = Bp[i]
+            nnz = Int(Bp[i])
             for j in nzrange(T, i)
-                row = T.rowval[j]
-                sval = T.nzval[j]
+                row = nzindex(T, j)
+                sval = nonzeros(T)[j]
                 if splitting[row] == C_NODE
                     Bj[nnz] = row
                     if real(sval) < 0
@@ -187,7 +199,7 @@ function rs_direct_interpolation_pass2(At::SparseMatrixCSC{Tv,Ti},
     sum = zero(Ti)
     for i = 1:n
         m[i] = sum
-        sum += splitting[i]
+        sum += Ti(splitting[i])
     end
     Bj .= m[Bj] .+ 1
 
