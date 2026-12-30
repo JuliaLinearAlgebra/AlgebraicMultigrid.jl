@@ -9,7 +9,7 @@ Note that isolated nodes are not aggregated.
 struct StandardAggregation
 end
 
-function (::StandardAggregation)(S::SparseMatrixCSC{T,R}) where {T,R}
+function (::StandardAggregation)(S::AbstractSparseMatrix{T,R}) where {T,R}
     n = size(S, 1)
     x = zeros(R, n)
 
@@ -25,7 +25,7 @@ function (::StandardAggregation)(S::SparseMatrixCSC{T,R}) where {T,R}
         has_neighbors = false
 
         for j in nzrange(S, i)
-            row = S.rowval[j]
+            row = nzindex(S, j)
             if row != i
                 has_neighbors = true
                 if x[row] != 0
@@ -40,7 +40,7 @@ function (::StandardAggregation)(S::SparseMatrixCSC{T,R}) where {T,R}
         elseif !has_agg_neighbors
             x[i] = next_aggregate
             for j in nzrange(S, i)
-                row = S.rowval[j]
+                row = nzindex(S, j)
                 if row != i
                     x[row] = next_aggregate
                 end
@@ -60,9 +60,9 @@ function (::StandardAggregation)(S::SparseMatrixCSC{T,R}) where {T,R}
         s_best = zero(eltype(S))
         x_best = 0
         for j in nzrange(S, i)
-            row = S.rowval[j]
+            row = nzindex(S, j)
             x_row = x[row]
-            s_candidate = S.nzval[j]
+            s_candidate = nonzeros(S)[j]
             if x_row > 0 && s_candidate > s_best # Assigned and stronger than previous best
                 s_best = s_candidate
                 x_best = x_row
@@ -102,7 +102,7 @@ function (::StandardAggregation)(S::SparseMatrixCSC{T,R}) where {T,R}
         x[i] = next_aggregate
 
         for j in nzrange(S, i)
-            row = S.rowval[j]
+            row = nzindex(S, j)
             if unagg[row]
                 x[row] = next_aggregate
                 unagg[row] = false
@@ -114,21 +114,14 @@ function (::StandardAggregation)(S::SparseMatrixCSC{T,R}) where {T,R}
 
     M, N = (n, next_aggregate)
 
-    # Aggregation of leftovers
-    if isempty(x) || minimum(x) == -1
-        mask = x .!= -1
-        I = collect(R, 1:n)[mask]
-        J = x[mask] .+ R(1)
-        #J = x[mask] + 1
-        V = ones(eltype(S), length(J))
-        AggOp = sparse(J,I,V,N,M)
-    else
-        Tp = collect(R, 1:n+1)
-        x .= x .+ R(1)
-        #x .= x .+ 1
-        Tx = ones(eltype(S), length(x))
-        AggOp = SparseMatrixCSC(N, M, Tp, x, Tx)
+    # Compressed slice `i` of `X` holds the aggregate of node `i`, none if it is isolated
+    Tp = ones(R, n + 1)
+    for i = 1:n
+        Tp[i+1] = Tp[i] + (x[i] != -1)
     end
+    Tj = x[x .!= -1] .+ R(1)
+    Tx = ones(eltype(S), length(Tj))
+    X = compressed(S, M, N, Tp, Tj, Tx)
 
-    AggOp
+    isrowmajor(X) ? adjoint(X) : X
 end

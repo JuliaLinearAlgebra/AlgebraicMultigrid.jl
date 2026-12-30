@@ -9,12 +9,12 @@ function remove_diag!(a)
 	n = size(a, 1)
 	for i = 1:n
 		for j in nzrange(a, i)
-			if a.rowval[j] == i
-				a.nzval[j] = 0
+			if nzindex(a, j) == i
+				nonzeros(a)[j] = 0
 			end
    		end
 	end
-	dropzeros!(a)
+	drop_zeros!(a)
 end
 
 function (::RS)(S)
@@ -22,16 +22,11 @@ function (::RS)(S)
 	RS_CF_splitting(S, adjoint(S))
 end
 
-function RS_CF_splitting(S::SparseMatrixCSC, T::SparseMatrixCSC)
+function RS_CF_splitting(S, T)
 
 	n = size(S,1)
 
 	lambda = zeros(Int, n)
-
-	Tp = T.colptr
-	Tj = T.rowval
-	Sp = S.colptr
-	Sj = S.rowval
 
 	interval_ptr = zeros(Int, n+1)
 	interval_count = zeros(Int, n+1)
@@ -40,7 +35,7 @@ function RS_CF_splitting(S::SparseMatrixCSC, T::SparseMatrixCSC)
 
     for i = 1:n
 		# compute lambda[i] - the number of nodes strongly coupled to node i
-		lambda[i] = Sp[i+1] - Sp[i]
+		lambda[i] = length(nzrange(S, i))
         interval_count[lambda[i] + 1] += 1
     end
 	
@@ -94,13 +89,13 @@ function RS_CF_splitting(S::SparseMatrixCSC, T::SparseMatrixCSC)
 		@assert splitting[i] == U_NODE
 		splitting[i] = C_NODE
 		for j in nzrange(S, i)
-			row = S.rowval[j]
+			row = nzindex(S, j)
 			if splitting[row] == U_NODE
 				splitting[row] = F_NODE
 
 				# increment lambda for all U nodes that node `row` is strongly coupled to
 				for k in nzrange(T, row)
-					rowk = T.rowval[k]
+					rowk = nzindex(T, k)
 
 					if splitting[rowk] == U_NODE
 						# to ensure `intervalcount` is inbounds
@@ -130,7 +125,7 @@ function RS_CF_splitting(S::SparseMatrixCSC, T::SparseMatrixCSC)
 
 		# decrement lambda for all U nodes that node i is strongly coupled to
 		for j in nzrange(T, i)
-			row = T.rowval[j]
+			row = nzindex(T, j)
 			if splitting[row] == U_NODE
 				# to ensure `intervalcount` is inbounds
 				lambda[row] == 0 && continue

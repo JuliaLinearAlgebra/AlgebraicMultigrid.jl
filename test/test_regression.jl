@@ -90,4 +90,12 @@ end
     @test mul!(zeros(20), p, x) ≈ A * x
 end
 
+@testset "Ruge-Stüben with Int32 indices" begin
+    A = SparseMatrixCSC{Float64, Int32}(poisson((10, 10)))
+    ml = @inferred ruge_stuben(A)
+    @test length(ml) > 1
+    @test ml.final_A isa SparseMatrixCSC{Float64, Int32}
+    @test AlgebraicMultigrid._solve(ml, A * ones(100)) ≈ ones(100)
+end
+
 end

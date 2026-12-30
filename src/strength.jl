@@ -4,32 +4,35 @@ struct Classical{T} <: Strength
 end
 Classical(;θ = 0.25) = Classical(θ)
 
-function (c::Classical)(At::SparseMatrixCSC{Tv,Ti}) where {Ti,Tv}
+real_copy(A::AbstractMatrix{<:Real}) = copy(A)
+real_copy(A) = with_nonzeros(copy(A), real.(nonzeros(A)))
+
+function (c::Classical)(At)
 
     θ = c.θ
 
     m, n = size(At)
-    T = real(copy(At))
+    T = real_copy(At)
 
     for i = 1:n
         _m = find_max_off_diag(T, i)
         threshold = θ * _m
         for j in nzrange(T, i)
-            row = T.rowval[j]
-            val = T.nzval[j]
+            row = nzindex(T, j)
+            val = nonzeros(T)[j]
 
             if row != i
                 if abs(val) >= threshold
-                    T.nzval[j] = abs(val)
+                    nonzeros(T)[j] = abs(val)
                 else
-                    T.nzval[j] = 0
+                    nonzeros(T)[j] = 0
                 end
             end
 
         end
     end
     
-    dropzeros!(T)
+    drop_zeros!(T)
 
     scale_cols_by_largest_entry!(T)
 
@@ -39,8 +42,8 @@ end
 function find_max_off_diag(A, i)
     m = real(zero(eltype(A)))
     for j in nzrange(A, i)
-        row = A.rowval[j]
-        val = A.nzval[j]
+        row = nzindex(A, j)
+        val = nonzeros(A)[j]
         if row != i
             m = max(m, abs(val))
         end
@@ -51,19 +54,19 @@ end
 function find_max(A, i)
     m = zero(eltype(A))
     for j in nzrange(A, i)
-        row = A.rowval[j]
-        val = A.nzval[j]
+        row = nzindex(A, j)
+        val = nonzeros(A)[j]
         m = max(m, val)
     end
     m
 end
 
-function scale_cols_by_largest_entry!(A::SparseMatrixCSC)
+function scale_cols_by_largest_entry!(A)
     n = size(A, 1)
     for i = 1:n
         _m = find_max(A, i)
         for j in nzrange(A, i)
-            A.nzval[j] /= _m
+            nonzeros(A)[j] /= _m
         end
     end
     A
@@ -79,8 +82,7 @@ function (s::SymmetricStrength{T})(A::AbstractMatrix{<: Real}, bsr_flag = false)
     θ = s.θ
 
     if bsr_flag && θ == 0
-        S = SparseMatrixCSC(size(A)...,
-                    A.colptr, A.rowval, ones(eltype(A), size(A.rowval)))
+        S = with_nonzeros(A, ones(eltype(A), length(nonzeros(A))))
         return S, S
     else
         S = copy(A)
@@ -91,8 +93,8 @@ function (s::SymmetricStrength{T})(A::AbstractMatrix{<: Real}, bsr_flag = false)
     for i = 1:n
         diag = zero(eltype(A))
         for j in nzrange(A, i)
-            row = A.rowval[j]
-            val = A.nzval[j]
+            row = nzindex(A, j)
+            val = nonzeros(A)[j]
             if row == i
                 diag += val
             end
@@ -103,19 +105,19 @@ function (s::SymmetricStrength{T})(A::AbstractMatrix{<: Real}, bsr_flag = false)
     for i = 1:n
         eps_Aii = θ * θ * diags[i]
         for j in nzrange(A, i)
-            row = A.rowval[j]
-            val = A.nzval[j]
+            row = nzindex(A, j)
+            val = nonzeros(A)[j]
             if row != i
                 if val*val < eps_Aii * diags[row]
-                    S.nzval[j] = 0
+                    nonzeros(S)[j] = 0
                 end
             end
         end
     end
 
-    dropzeros!(S)
+    drop_zeros!(S)
 
-    S.nzval .= abs.(S.nzval)
+    nonzeros(S) .= abs.(nonzeros(S))
     scale_cols_by_largest_entry!(S)    
 
     S, S

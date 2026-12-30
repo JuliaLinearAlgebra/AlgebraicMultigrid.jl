@@ -15,6 +15,8 @@ using LinearAlgebra: rmul!, qr
 include("utils.jl")
 export approximate_spectral_radius
 
+include("formats.jl")
+
 include("strength.jl")
 export Classical, SymmetricStrength
 
