@@ -1,5 +1,5 @@
 # Hierarchies of `SparseMatrixCSR` matrices are checked against those of the same matrix as `SparseMatrixCSC`.
-using AlgebraicMultigrid, SparseArrays, SparseMatricesCSR, LinearAlgebra, LinearSolve
+using AlgebraicMultigrid, SparseArrays, SparseMatricesCSR, LinearAlgebra, LinearSolve, JLD2
 using Test
 import AlgebraicMultigrid as AMG
 
@@ -49,6 +49,43 @@ end
     smoother(csr(Anonsym, Bi), x, b)
     smoother(Anonsym, xref, b)
     @test x ≈ xref
+end
+
+function test_same_hierarchy(ml, ref)
+    @test length(ml) == length(ref) > 1
+    for (level, reflevel) in zip(ml.levels, ref.levels)
+        @test Matrix(level.A) ≈ Matrix(reflevel.A)
+        @test Matrix(level.P) ≈ Matrix(reflevel.P)
+        @test Matrix(level.R) ≈ Matrix(reflevel.R)
+    end
+    @test Matrix(ml.final_A) ≈ Matrix(ref.final_A)
+end
+
+@testset "Near null space matrix, $Bi-based" for Bi in (0, 1)
+    A, f, B = load(joinpath(@__DIR__, "lin_elastic_2d.jld2"), "A", "b", "B")
+    ml = smoothed_aggregation(csr(A, Bi); B = B)
+    test_same_hierarchy(ml, smoothed_aggregation(A; B = B))
+    @test A * AMG._solve(ml, f; reltol = 1e-10) ≈ f
+end
+
+# Hermitian with complex entries: unitary diagonal scaling of the Poisson matrix
+D = spdiagm(cis.(1:n^2))
+Aherm = D' * poisson(ComplexF64, (n, n)) * D
+Aherm = (Aherm + Aherm') / 2
+
+@testset "Complex $name matrix, $Bi-based" for (name, A) in (
+        ("Hermitian", Aherm), ("non-Hermitian", Aherm + 0.3im * I)), Bi in (0, 1)
+    Acsr = csr(A, Bi)
+    f = A * cis.(0.3 .* (1:n^2))
+    ml, ref = ruge_stuben(Acsr), ruge_stuben(A)
+    test_same_hierarchy(ml, ref)
+    @test AMG._solve(ml, f; maxiter = 3) ≈ AMG._solve(ref, f; maxiter = 3)
+    for smoother in (GaussSeidel(), SOR(0.9), AMG.Jacobi(0.6))
+        x, xref = zero(f), zero(f)
+        smoother(Acsr, x, f)
+        smoother(A, xref, f)
+        @test x ≈ xref
+    end
 end
 
 @testset "Multiple right-hand sides" begin
