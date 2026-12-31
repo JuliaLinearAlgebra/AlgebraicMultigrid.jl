@@ -99,7 +99,7 @@ Smoothed aggregation can diverge on strongly non-symmetric matrices, such as con
 problems. A Petrov-Galerkin restriction, which is smoothed with `Aᵀ`, helps there:
 
 ```julia
-ml = smoothed_aggregation(A; smooth = JacobiProlongation(1.0; petrov_galerkin = true))
+ml = smoothed_aggregation(A; smooth = JacobiProlongation(1.0), petrov_galerkin = true)
 ```
 
 It can need more iterations than the default on nearly symmetric matrices.

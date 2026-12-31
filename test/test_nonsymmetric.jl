@@ -58,14 +58,14 @@ function convection_diffusion_3d(n, ε)
 end
 
 @testset "Petrov-Galerkin smoothed aggregation" begin
-    pg = JacobiProlongation(1.0; petrov_galerkin = true)
+    pg = (smooth = JacobiProlongation(1.0), petrov_galerkin = true)
     tridiag(a, b, c) = spdiagm(-1 => fill(a, 499), 0 => fill(b, 500), 1 => fill(c, 499))
 
     @testset "Restriction is smoothed with Aᵀ" begin
         A = tridiag(-4.0, 5.0, -1.0)
         # Without candidate improvement, T comes from the constant vector.
         keep_candidates = (A, B, b, symmetry) -> nothing
-        ml = @inferred smoothed_aggregation(A; smooth = pg, improve_candidates = keep_candidates)
+        ml = @inferred smoothed_aggregation(A; pg..., improve_candidates = keep_candidates)
         level = first(ml.levels)
         S, _ = SymmetricStrength()(A, false)
         T, _ = fit_candidates(StandardAggregation()(S), ones(size(A, 1)))
@@ -81,7 +81,16 @@ end
         @test all(l -> l.R == l.P', smoothed_aggregation(A).levels)
         A = poisson((20, 20))
         ref = smoothed_aggregation(A; smooth = JacobiProlongation(1.0))
-        ml = smoothed_aggregation(A; smooth = pg)
+        ml = smoothed_aggregation(A; pg...)
+        @test all(l -> l[1].R == l[2].R, zip(ml.levels, ref.levels))
+    end
+
+    @testset "Works with any prolongation smoother" begin
+        A = tridiag(-4.0, 5.0, -1.0)
+        jacobi = JacobiProlongation(1.0)
+        custom(A, T, S, B) = jacobi(A, T, S, B)
+        ml = smoothed_aggregation(A; smooth = custom, petrov_galerkin = true)
+        ref = smoothed_aggregation(A; pg...)
         @test all(l -> l[1].R == l[2].R, zip(ml.levels, ref.levels))
     end
 
@@ -102,7 +111,7 @@ end
         ("3D convection-diffusion", convection_diffusion_3d(16, 1e-2)),
     )
         b = A * ones(size(A, 1))
-        ml = smoothed_aggregation(A; smooth = pg)
+        ml = smoothed_aggregation(A; pg...)
         x = AMG._solve(ml, b; maxiter = 30, reltol = 1e-8)
         @test norm(A * x - b) <= 1e-7 * norm(b)
         x, history = gmres(A, b; Pl = aspreconditioner(ml), reltol = 1e-8, maxiter = 30, log = true)

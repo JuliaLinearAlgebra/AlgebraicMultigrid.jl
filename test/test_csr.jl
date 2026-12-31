@@ -69,9 +69,9 @@ end
 end
 
 @testset "Petrov-Galerkin restriction, $Bi-based" for Bi in (0, 1)
-    smooth = JacobiProlongation(1.0; petrov_galerkin = true)
-    ml = @inferred smoothed_aggregation(csr(Anonsym, Bi); smooth)
-    test_same_hierarchy(ml, smoothed_aggregation(Anonsym; smooth))
+    kwargs = (smooth = JacobiProlongation(1.0), petrov_galerkin = true)
+    ml = smoothed_aggregation(csr(Anonsym, Bi); kwargs...)
+    test_same_hierarchy(ml, smoothed_aggregation(Anonsym; kwargs...))
 end
 
 # Hermitian with complex entries: unitary diagonal scaling of the Poisson matrix
