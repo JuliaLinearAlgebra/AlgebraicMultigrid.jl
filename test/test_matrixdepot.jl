@@ -19,7 +19,8 @@ const MATRIXDEPOT_CASES = [
     # Non-symmetric
     ("tridiag(500, -2, 4, -1)", sparse(MatrixDepot.tridiag(Float64, 500, -2, 4, -1)), ()),
     # Smoothed aggregation diverges on strongly non-symmetric matrices: its hierarchy
-    # (R = Pᵀ, Jacobi-smoothed prolongation) is built for the symmetric case.
+    # (R = Pᵀ, Jacobi-smoothed prolongation) is built for the symmetric case. The opt-in
+    # Petrov-Galerkin restriction handles this matrix, see test_nonsymmetric.jl.
     ("tridiag(500, -4, 5, -1)", sparse(MatrixDepot.tridiag(Float64, 500, -4, 5, -1)), (:smoothed_aggregation,)),
     # Singular (constant null space); the right-hand side is kept in the range of A.
     ("neumann(32)",            MatrixDepot.neumann(Float64, 32),                  ()),

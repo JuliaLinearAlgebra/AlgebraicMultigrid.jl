@@ -68,6 +68,12 @@ end
     @test A * AMG._solve(ml, f; reltol = 1e-10) ≈ f
 end
 
+@testset "Petrov-Galerkin restriction, $Bi-based" for Bi in (0, 1)
+    smooth = JacobiProlongation(1.0; petrov_galerkin = true)
+    ml = @inferred smoothed_aggregation(csr(Anonsym, Bi); smooth)
+    test_same_hierarchy(ml, smoothed_aggregation(Anonsym; smooth))
+end
+
 # Hermitian with complex entries: unitary diagonal scaling of the Poisson matrix
 D = spdiagm(cis.(1:n^2))
 Aherm = D' * poisson(ComplexF64, (n, n)) * D
