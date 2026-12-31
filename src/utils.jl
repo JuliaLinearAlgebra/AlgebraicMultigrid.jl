@@ -71,7 +71,7 @@ end
 restart_vector!(v0::AbstractVector{<:Complex}, y) = copyto!(v0, y)
 function restart_vector!(v0::AbstractVector{<:Real}, y)
     v0 .= real.(y)
-    if norm(v0) <= sqrt(eps(real(eltype(v0)))) * norm(y)
+    if norm(v0) <= sqrt(eps(eltype(v0))) * norm(y)
         v0 .= imag.(y)
     end
     return v0
@@ -120,18 +120,18 @@ function approximate_eigenvalues(A, tol, maxiter, symmetric, v0)
             H[i,j] = dot(v, w)   # vᴴw; `dot` conjugates its first argument
             BLAS.axpy!(-H[i,j], v, w)
         end
-        H[j+1,j] = norm(w)
-        if real(H[j+1, j]) < breakdown   # a norm: real, even when H is complex
+        h = norm(w)
+        H[j+1,j] = h
+        if h < breakdown
             flag = true
-            if H[j+1,j] != 0
-                rmul!(w, 1/H[j+1,j])
+            if h != 0
+                rmul!(w, 1/h)
                 push!(V, w)
                 break
             end
         end
 
-        #w = w / H[j+1, j]
-        rmul!(w, 1/H[j+1,j])
+        rmul!(w, 1/h)
         push!(V, w)
     end
     Eigs, Vects = (eigen(H[1:maxiter, 1:maxiter], Matrix{eltype(A)}(I, maxiter, maxiter))...,)

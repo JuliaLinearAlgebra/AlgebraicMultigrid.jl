@@ -1,13 +1,22 @@
-struct JacobiProlongation{T}
-    ω::T
-end
-
 struct DiagonalWeighting
 end
 struct LocalWeighting
 end
 
-function (j::JacobiProlongation)(A, T, S, B, degree = 1, weighting = LocalWeighting())
+"""
+    JacobiProlongation(ω; degree = 1, weighting = LocalWeighting())
+
+Smooth the tentative prolongator with `degree` steps of Jacobi damped by `ω` and `weighting`.
+"""
+struct JacobiProlongation{T, W}
+    ω::T
+    degree::Int
+    weighting::W
+end
+JacobiProlongation(ω; degree = 1, weighting = LocalWeighting()) =
+    JacobiProlongation(ω, degree, weighting)
+
+function (j::JacobiProlongation)(A, T, S, B, degree = j.degree, weighting = j.weighting)
     D_inv_S = weight(weighting, A, j.ω)
     P = T
     for i = 1:degree
@@ -55,6 +64,17 @@ function scale_rows!(ret, S, v)
 end
 scale_rows(S, v) = scale_rows!(deepcopy(S), S,  v)
 
+"""
+    smoothed_aggregation(A; smooth = JacobiProlongation(4/3), petrov_galerkin = false, kwargs...)
+
+Set up a smoothed aggregation hierarchy for `A`.
+
+The restriction is the adjoint of the prolongator. With `petrov_galerkin = true` and a
+non-symmetric `A`, it is the adjoint of the tentative prolongator smoothed with `adjoint(A)`
+instead. This helps on strongly non-symmetric matrices, where the default can diverge.
+`smooth = JacobiProlongation(1.0)` is recommended with it, since `ω = 4/3` can diverge.
+A custom `smooth` is then also called with `adjoint(A)` as its matrix.
+"""
 function smoothed_aggregation(_A::Union{Symmetric, Hermitian}, args...; kwargs...)
     A, symmetry = get_symmetry_and_data(_A)
     return smoothed_aggregation(A, args...; symmetry, kwargs...)
@@ -71,6 +91,7 @@ function _smoothed_aggregation(A::TA,
                         strength = SymmetricStrength(),
                         aggregate = StandardAggregation(),
                         smooth = JacobiProlongation(4.0/3.0),
+                        petrov_galerkin = false,
                         presmoother = GaussSeidel(),
                         postsmoother = GaussSeidel(),
                         improve_candidates = GaussSeidel(iter=4),
@@ -96,7 +117,7 @@ function _smoothed_aggregation(A::TA,
     end
 
     while length(levels) + 1 < max_levels && size(A, 1) > max_coarse
-        @timeit_debug "extend_hierarchy!" A, B, bsr_flag, stop_coarsening = extend_hierarchy_sa!(levels, strength, aggregate, smooth,
+        @timeit_debug "extend_hierarchy!" A, B, bsr_flag, stop_coarsening = extend_hierarchy_sa!(levels, strength, aggregate, smooth, petrov_galerkin,
                                 improve_candidates, diagonal_dominance,
                                 keep, A, B, presmoother, postsmoother, symmetry, bsr_flag)
         if stop_coarsening
@@ -114,7 +135,7 @@ function _smoothed_aggregation(A::TA,
     return ml
 end
 
-function extend_hierarchy_sa!(levels, strength, aggregate, smooth,
+function extend_hierarchy_sa!(levels, strength, aggregate, smooth, petrov_galerkin,
                             improve_candidates, diagonal_dominance,
                             keep, A, B, presmoother, postsmoother,
                             symmetry, bsr_flag)
@@ -136,7 +157,7 @@ function extend_hierarchy_sa!(levels, strength, aggregate, smooth,
     @timeit_debug "restriction setup" begin
         P = smooth(A, T, S, B)
         size(P, 2) == 0 && return A, B, true, true
-        R = construct_R(symmetry, P)
+        R = construct_R(symmetry, smooth, A, T, S, B, P, petrov_galerkin)
     end
 
     @timeit_debug "RAP" RAP = rap(R, A, P)
@@ -152,8 +173,14 @@ function extend_hierarchy_sa!(levels, strength, aggregate, smooth,
     # RAP is the coarse matrix and B is the coarse null space
     RAP, B, bsr_flag, false
 end
-construct_R(::HermitianSymmetry, P) = transfer_adjoint(P)
-construct_R(::NoSymmetry, P) = transfer_adjoint(P)
+
+# The restriction is `P'`. For a non-symmetric matrix, the Petrov-Galerkin restriction is
+# instead the adjoint of the tentative prolongator `T` smoothed with `adjoint(A)`.
+construct_R(::HermitianSymmetry, smooth, A, T, S, B, P, petrov_galerkin) = transfer_adjoint(P)
+function construct_R(::NoSymmetry, smooth, A, T, S, B, P, petrov_galerkin)
+    petrov_galerkin || return transfer_adjoint(P)
+    return transfer_adjoint(smooth(adjoint(A), T, S, B))
+end
 
 function fit_candidates(AggOp, B::AbstractVector; tol=1e-10)
     A = adjoint(AggOp)
