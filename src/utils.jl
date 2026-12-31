@@ -71,7 +71,7 @@ end
 restart_vector!(v0::AbstractVector{<:Complex}, y) = copyto!(v0, y)
 function restart_vector!(v0::AbstractVector{<:Real}, y)
     v0 .= real.(y)
-    if norm(v0) <= sqrt(eps(real(eltype(v0)))) * norm(y)
+    if norm(v0) <= sqrt(eps(eltype(v0))) * norm(y)
         v0 .= imag.(y)
     end
     return v0
